@@ -10,6 +10,7 @@
 // Kind 2 carries raw bytes for a service; its framing belongs to that service.
 // Kind 3 carries storage upload bytes, independently of kind 2 downloads.
 // Kind 4 carries blocks of synced folders.
+// Kinds 5 and 6 carry forwarded streams (core/forward/ForwardService.hpp).
 // docs/protocol.md specifies all of it.
 
 #include <cstdint>
@@ -28,6 +29,8 @@ enum class MessageKind : uint8_t {
     Data    = 2,
     StorageUploadData = 3,  // separate from downloads, whose request ids can overlap
     SyncData = 4,           // blocks of synced files
+    ForwardMine  = 5,       // forwarded stream data, on a stream the sender opened
+    ForwardYours = 6,       // ...and on one the receiver opened
 };
 
 std::vector<uint8_t>       encodeControl(const QJsonObject& message);
@@ -40,6 +43,7 @@ enum Service : uint32_t {
     ServiceScreen  = 1u << 2,
     ServiceControl = 1u << 3,
     ServiceDisplay = 1u << 4,  // can be used as another device's extended display
+    ServiceForward = 1u << 5,  // lets other devices connect to ports it exposes
 };
 
 QStringList serviceNames(uint32_t services);

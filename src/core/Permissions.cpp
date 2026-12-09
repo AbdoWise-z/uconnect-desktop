@@ -88,6 +88,8 @@ const std::vector<PermissionInfo>& permissionTable() {
          false,
 #endif
          true},
+        {perm::ForwardConnect, "forward", tr("Connect to ports"),
+         tr("Open connections to the ports this device exposes, for example to use SSH."), true, true, true},
         {perm::SyncOffer, "sync", tr("Offer sync"),
          tr("Be offered this device's synced folders, and be sent the folders it is a member of."), true},
         {perm::SyncReceive, "sync", tr("Receive sync"),
@@ -104,6 +106,11 @@ bool isKnownPermission(const QString& id) {
 bool isSensitivePermission(const QString& id) {
     const auto& table = permissionTable();
     return std::any_of(table.begin(), table.end(), [&](const PermissionInfo& p) { return p.id == id && p.sensitive; });
+}
+
+bool isSpecialOnlyPermission(const QString& id) {
+    const auto& table = permissionTable();
+    return std::any_of(table.begin(), table.end(), [&](const PermissionInfo& p) { return p.id == id && p.specialOnly; });
 }
 
 PermissionSet knownPermissions(const PermissionSet& permissions) {
@@ -123,6 +130,7 @@ QVariantList permissionsForQml() {
             {"description", p.description},
             {"available", p.available},
             {"sensitive", p.sensitive},
+            {"specialOnly", p.specialOnly},
         });
     }
     return out;

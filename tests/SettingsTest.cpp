@@ -210,6 +210,24 @@ private slots:
         return ok;
     }
 
+    // Settings > Services > Port Forwarding: offering it, the exposed ports,
+    // the command line and the live connections; and what is saved of them.
+    void forwardPageAndItsSettings() {
+        QStringList warnings;
+        QVERIFY(showPage("forward", {"Let devices you allow connect to ports on this computer",
+                                     "Allow the uconnect command-line tool to use this app", "None."}, &warnings));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+        dialog_->setProperty("currentPage", "general");
+        QVERIFY(!controller_->cliEnabled());  // off until the user allows it
+        QVERIFY(controller_->exposedPorts().isEmpty());
+        controller_->applySettings({{"exposedPorts", QVariantList{8080, 22, 22, 0, 70000}}, {"cliEnabled", true}});
+        QCOMPARE(controller_->exposedPorts(), (QVariantList{22, 8080}));
+        QVERIFY(controller_->cliEnabled());
+        controller_->applySettings({{"exposedPorts", QVariantList{}}, {"cliEnabled", false}});
+        QVERIFY(controller_->exposedPorts().isEmpty());
+        QVERIFY(!controller_->cliEnabled());
+    }
+
     // Settings > Watching: the key that gives the keyboard back and the
     // webcam component, both about using other devices.
     void watchingPageHasViewerSettings() {
@@ -288,7 +306,7 @@ private slots:
             QTest::qWait(400);
             window->grabWindow().save(folder + "/" + name + ".png");
         };
-        for (const char* page : {"sharing", "watching", "camera", "screen"}) {
+        for (const char* page : {"sharing", "watching", "camera", "screen", "forward"}) {
             dialog_->setProperty("currentPage", page);
             shot(QStringLiteral("page-") + page);
         }

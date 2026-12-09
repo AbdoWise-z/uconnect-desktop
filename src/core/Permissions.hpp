@@ -24,6 +24,7 @@ inline const QString ControlInput    = QStringLiteral("control.input");
 inline const QString ControlDirect   = QStringLiteral("control.direct");
 inline const QString DisplayShow     = QStringLiteral("display.show");
 inline const QString DisplayDirect   = QStringLiteral("display.direct");
+inline const QString ForwardConnect  = QStringLiteral("forward.connect");
 inline const QString SyncOffer       = QStringLiteral("sync.offer");
 inline const QString SyncReceive     = QStringLiteral("sync.receive");
 }  // namespace perm
@@ -35,11 +36,15 @@ struct PermissionInfo {
     QString description;  // one sentence: what the other device can do
     bool    available;    // false while the action itself does not exist yet
     bool    sensitive = false;  // camera, screen, control, display: warned about when granted widely
+    // Granted through a device's special rules only: network rules and the
+    // defaults never give it, whatever they list.
+    bool    specialOnly = false;
 };
 
 const std::vector<PermissionInfo>& permissionTable();
 bool                               isKnownPermission(const QString& id);
 bool                               isSensitivePermission(const QString& id);
+bool                               isSpecialOnlyPermission(const QString& id);
 
 // The table for QML: a list of maps with the fields above.
 QVariantList permissionsForQml();

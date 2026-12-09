@@ -125,6 +125,9 @@ QtObject {
     readonly property int stateClosed: 5
 
     readonly property var services: ["storage", "camera", "screen", "control", "display", "sync"]
+    // Those, and the ones with nothing to open in this app: what a device
+    // can offer, and what permissions are grouped by.
+    readonly property var allServices: ["storage", "camera", "screen", "control", "display", "forward", "sync"]
 
     function serviceLabel(service) {
         switch (service) {
@@ -133,6 +136,7 @@ QtObject {
         case "screen": return qsTr("Screen Sharing")
         case "control": return qsTr("Remote Control")
         case "display": return qsTr("Extended Display")
+        case "forward": return qsTr("Port Forwarding")
         case "sync": return qsTr("Folder Sync")
         }
         return service
@@ -146,6 +150,7 @@ QtObject {
         case "screen": return "screen"
         case "control": return "mouse"
         case "display": return "cast"
+        case "forward": return "lan"
         case "sync": return "sync"
         }
         return "apps"
@@ -157,6 +162,7 @@ QtObject {
         case "screen": return "screen.view"
         case "control": return "control.input"
         case "display": return "display.show"
+        case "forward": return "forward.connect"
         }
         return ""
     }
@@ -168,6 +174,7 @@ QtObject {
         case "screen": return qsTr("Watch the device's screen.")
         case "control": return qsTr("See the device's screen and control its mouse and keyboard.")
         case "display": return qsTr("Let a nearby device you allow use this screen as an extra monitor.")
+        case "forward": return qsTr("Let devices you allow connect to the ports you expose, for example to use SSH.")
         }
         return ""
     }

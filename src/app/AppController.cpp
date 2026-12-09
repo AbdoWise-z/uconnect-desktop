@@ -58,6 +58,8 @@ constexpr auto SharedFolders  = "storage/sharedFolders";
 constexpr auto ReadOnly       = "storage/readOnlyFolders";
 constexpr auto DownloadFolder = "storage/downloadFolder";
 constexpr auto MaxUploadMB    = "storage/maxUploadMB";
+constexpr auto ExposedPorts   = "forward/exposedPorts";
+constexpr auto CliEnabled     = "forward/commandLine";
 constexpr auto DefaultPerms   = "permissions/defaults";
 constexpr auto Special        = "special";  // a group per public key with special rules
 constexpr auto SyncNotify     = "syncNotifications";
@@ -134,6 +136,9 @@ AppController::AppController(const LaunchOptions& options, QObject* parent) : QO
     serverAddress_  = settings.value(Key::Server).toString();
     deviceName_     = settings.value(Key::DeviceName, QSysInfo::machineHostName()).toString();
     services_       = servicesFromNames(settings.value(Key::Services).toStringList());
+    for (const QVariant& v : settings.value(Key::ExposedPorts).toList())
+        if (const int port = v.toInt(); port >= 1 && port <= 65535 && !exposedPorts_.contains(port)) exposedPorts_ << port;
+    cliEnabled_     = settings.value(Key::CliEnabled, false).toBool();
     autoConnect_    = settings.value(Key::AutoConnect, false).toBool();
     rememberTopic_  = settings.value(Key::RememberTopic, true).toBool();
     verbose_        = settings.value(Key::Verbose, false).toBool() || options.verbose;
@@ -257,6 +262,43 @@ AppController::AppController(const LaunchOptions& options, QObject* parent) : QO
     connect(sync, &SyncService::event, this, &AppController::addSyncEvent);
     connect(&peers_, &PeerListModel::changed, this, &AppController::syncChanged);  // who is online
     connect(this, &AppController::specialRulesChanged, this, &AppController::syncChanged);
+    connect(session_, &Session::forwardStreamsChanged, this, [this](const QVariantList& streams) {
+        forwardStreams_.clear();
+        for (const QVariant& v : streams) {
+            QVariantMap m = v.toMap();
+            const QString devId = m.value("peer").toString();
+            QString name = shortId(devId);
+            for (const PeerRecord& p : peers_.peers())
+                if (p.devId == devId && !p.name.isEmpty()) name = p.name;
+            m.insert("device", name);
+            forwardStreams_ << m;
+        }
+        emit forwardStreamsChanged();
+    });
+    // Who reached which of this computer's ports, and who was turned away:
+    // in the log, and kept beside the storage activity.
+    connect(session_, &Session::forwardActivity, this,
+            [this](const QString& devId, const QString& device, const QString& key, const QString& action, int port,
+                   const QString& detail) {
+                const QString who = device.left(64);
+                if (action == QLatin1String("opened")) appendLog(tr("%1 connected to port %2").arg(who).arg(port));
+                else if (action == QLatin1String("closed")) appendLog(tr("%1 disconnected from port %2 (%3)").arg(who).arg(port).arg(detail));
+                else appendLog(tr("%1 was refused a connection to port %2: %3").arg(who).arg(port).arg(detail));
+                const QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                                   + QStringLiteral("/forward-activity.jsonl");
+                QDir().mkpath(QFileInfo(path).absolutePath());
+                QFile file(path);
+                if (file.open(QIODevice::Append | QIODevice::Text))
+                    file.write(QJsonDocument(QJsonObject{
+                        {"time", QDateTime::currentDateTime().toString(Qt::ISODate)},
+                        {"devId", devId},
+                        {"device", who},
+                        {"fingerprint", key.isEmpty() ? QString() : fingerprintOfHex(key)},
+                        {"action", action},
+                        {"port", port},
+                        {"detail", detail},
+                    }).toJson(QJsonDocument::Compact) + '\n');
+            });
     connect(session_, &Session::storageActivity, this,
             [this](const QString& devId, const QString& device, const QString& key, const QString& action,
                    const QString& path, const QString& detail) {
@@ -332,6 +374,7 @@ AppController::AppController(const LaunchOptions& options, QObject* parent) : QO
     pushHello();
     pushSharedFolders();
     pushUploadLimit();
+    pushExposedPorts();
     onSession([s = session_, id = *identity_] { s->setIdentity(id); });
     onSession([s = session_, key = keyToHex(identity_->publicKey()),
                dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/sync")] {
@@ -458,6 +501,26 @@ void AppController::applySettings(const QVariantMap& values) {
         }
     }
 
+    if (values.contains(QStringLiteral("exposedPorts"))) {
+        QList<int> ports;
+        for (const QVariant& v : values.value(QStringLiteral("exposedPorts")).toList())
+            if (const int port = v.toInt(); port >= 1 && port <= 65535 && !ports.contains(port)) ports << port;
+        std::sort(ports.begin(), ports.end());
+        if (ports != exposedPorts_) {
+            exposedPorts_ = ports;
+            settings.setValue(Key::ExposedPorts, exposedPorts());
+            emit settingsChanged();
+            pushExposedPorts();
+        }
+    }
+    if (values.contains(QStringLiteral("cliEnabled"))) {
+        const bool on = values.value(QStringLiteral("cliEnabled")).toBool();
+        if (on != cliEnabled_) {
+            cliEnabled_ = on;
+            settings.setValue(Key::CliEnabled, on);
+            emit settingsChanged();
+        }
+    }
     if (values.contains(QStringLiteral("maxUploadMB"))) {
         const int mb = std::max(0, values.value(QStringLiteral("maxUploadMB")).toInt());
         if (mb != maxUploadMB_) {
@@ -1347,6 +1410,38 @@ void AppController::pushSharedFolders() {
     onSession([s = session_, folders = sharedFolders_, readOnly = readOnlyFolders_] {
         s->setSharedFolders(folders, readOnly);
     });
+}
+
+QVariantList AppController::exposedPorts() const {
+    QVariantList out;
+    for (const int port : exposedPorts_) out << port;
+    return out;
+}
+
+void AppController::pushExposedPorts() {
+    QSet<quint16> ports;
+    for (const int port : exposedPorts_) ports.insert(quint16(port));
+    onSession([s = session_, ports] { s->forward()->setExposedPorts(ports); });
+}
+
+void AppController::cutForwardStreams() {
+    onSession([s = session_] { s->forward()->cutAccepted(); });
+}
+
+void AppController::forwardListen(const QString& devId, quint16 remotePort, quint16 localPort, const QByteArray& token,
+                                  bool oneShot, ListenDone done) {
+    const auto dev = uconnect::from_hex<uconnect::kDevIdLen>(devId.toStdString());
+    if (!dev) return done(0, 0, tr("Not a device id."));
+    onSession([this, s = session_, dev = *dev, remotePort, localPort, token, oneShot, done = std::move(done)] {
+        quint16 port = 0;
+        QString error;
+        const int handle = s->forward()->listen(dev, remotePort, localPort, token, oneShot, &port, &error);
+        QMetaObject::invokeMethod(this, [done, handle, port, error] { done(handle, port, error); }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::forwardUnlisten(int handle) {
+    onSession([s = session_, handle] { s->forward()->unlisten(handle); });
 }
 
 void AppController::pushUploadLimit() {

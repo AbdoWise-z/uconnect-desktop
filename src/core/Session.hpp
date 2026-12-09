@@ -32,6 +32,7 @@
 #include "core/Permissions.hpp"
 #include "core/StorageService.hpp"
 #include "core/sync/SyncService.hpp"
+#include "core/forward/ForwardService.hpp"
 #include "core/screen/DatagramChannel.hpp"
 #ifdef UCD_HAS_SCREEN
 #include "core/screen/ScreenService.hpp"
@@ -179,6 +180,8 @@ public:
     void storageUnwatch(quint32 requestId);
     StorageService* storage() const { return storage_; }
     SyncService*    sync() const { return sync_; }
+    // Port forwarding (protocol section 8), both ends.
+    forward::ForwardService* forward() const { return forward_; }
     // This device's identity key and where sync keeps its state; before
     // setSyncFolders().
     void configureSync(const QString& keyHex, const QString& stateDir);
@@ -198,6 +201,12 @@ signals:
     // StorageService::activity(). `identityKey` is empty if unproven.
     void storageActivity(const QString& devId, const QString& deviceName, const QString& identityKey,
                          const QString& action, const QString& path, const QString& detail);
+    // Another device opened, closed or was refused a connection to one of
+    // this device's ports; see ForwardService::activity().
+    // The live forwarded streams, whenever one begins or ends.
+    void forwardStreamsChanged(const QVariantList& streams);
+    void forwardActivity(const QString& devId, const QString& deviceName, const QString& identityKey,
+                         const QString& action, int port, const QString& detail);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -280,6 +289,7 @@ private:
 
     StorageService* storage_ = nullptr;
     SyncService*    sync_    = nullptr;
+    forward::ForwardService* forward_ = nullptr;
     screen::DatagramChannel media_;
     std::map<uconnect::DevId, unsigned> mediaUsers_;
     std::atomic_uint mediaPending_{0};  // bound loop-to-worker queues under overload

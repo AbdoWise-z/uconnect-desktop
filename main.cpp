@@ -5,9 +5,11 @@
 #include <QtQml>
 
 #include "app/AppController.hpp"
+#include "app/ControlServer.hpp"
 #include "app/QrImage.hpp"
 #include "app/SingleInstance.hpp"
 #include "app/TrayIcon.hpp"
+#include "core/LocalControl.hpp"
 #include "core/PrivacyGrants.hpp"
 #ifdef UCD_HAS_SCREEN
 #include "core/display/DriverSetup.hpp"
@@ -20,8 +22,8 @@ int main(int argc, char* argv[]) {
 #endif
     // QApplication, not QGuiApplication: the tray's menu is a widget.
     QApplication app(argc, argv);
-    QGuiApplication::setOrganizationName(QStringLiteral("uConnect"));
-    QGuiApplication::setApplicationName(QStringLiteral("uConnect Desktop"));
+    QGuiApplication::setOrganizationName(ucd::kOrganizationName);
+    QGuiApplication::setApplicationName(ucd::applicationNameFor({}));
     QGuiApplication::setApplicationVersion(QStringLiteral("0.2.0"));
 
     QCommandLineParser cli;
@@ -44,8 +46,7 @@ int main(int argc, char* argv[]) {
     cli.process(app);
 
     if (cli.isSet(profileOpt)) {
-        QGuiApplication::setApplicationName(
-            QStringLiteral("uConnect Desktop (%1)").arg(cli.value(profileOpt)));
+        QGuiApplication::setApplicationName(ucd::applicationNameFor(cli.value(profileOpt)));
     }
 
     // Already running (perhaps in the tray): bring that one back instead.
@@ -86,6 +87,10 @@ int main(int argc, char* argv[]) {
     qmlRegisterType<ucd::QrImage>("UConnect", 1, 0, "QrCode");
     QObject::connect(&instance, &ucd::SingleInstance::activated,
                      static_cast<ucd::TrayIcon*>(controller.tray()), &ucd::TrayIcon::showRequested);
+
+    // The uconnect command-line tool talks to this app over the same socket.
+    ucd::ControlServer control(&controller);
+    QObject::connect(&instance, &ucd::SingleInstance::command, &control, &ucd::ControlServer::adopt);
 
     QQmlApplicationEngine engine;
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,

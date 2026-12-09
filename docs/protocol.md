@@ -5,7 +5,7 @@ repository and the separately maintained Flutter mobile app. An app that
 follows this document can talk to any other, whatever language it is
 written in.
 
-Revision: **storage 1.3, sync 1.1, screen/camera 1.1, display 1.1, rules 1.1** (2026-10). Changes are listed at the end.
+Revision: **storage 1.3, sync 1.1, screen/camera 1.1, display 1.1, rules 1.1, forward 1.0** (2026-12). Changes are listed at the end.
 
 The words MUST, SHOULD and MAY are used as in RFC 2119.
 
@@ -36,6 +36,8 @@ Every message is `[u8 kind][payload]`:
 | 2 | Storage download data: `[u32 id, big-endian][bytes]` |
 | 3 | Storage upload data: `[u32 id, big-endian][bytes]` |
 | 4 | Sync block data: `[u32 id, big-endian][bytes]` (section 6) |
+| 5 | Forwarded stream data, on a stream the sender opened: `[u32 id, big-endian][bytes]` (section 8) |
+| 6 | Forwarded stream data, on a stream the receiver opened: `[u32 id, big-endian][bytes]` (section 8) |
 
 A receiver MUST ignore message kinds and `"t"` types it does not know. It
 MUST also ignore fields it does not know. Numbers are JSON numbers:
@@ -58,7 +60,8 @@ As soon as a session with a peer is up, each side sends `hello`, `id` and
 - `name`: what the device is called. Receivers SHOULD cut it to 64 characters.
 - `os`: a short platform name, at most 32 characters.
 - `svc`: the services the device offers: `storage`, `camera`, `screen`, `control`,
-  `display` (it can be used as another device's extended display, 7.6).
+  `display` (it can be used as another device's extended display, 7.6),
+  `forward` (it lets other devices connect to some of its own ports, section 8).
 
 Everything in it is the peer's own claim. Show it as plain text, never as markup.
 
@@ -133,6 +136,10 @@ that any of these that apply to it grants:
 Special rules may be marked as an **exception**: then they alone apply, and
 the peer can be given less than a network rule or the defaults grant.
 
+`forward.connect` is **special-rules only**: network rules and the defaults
+never grant it, whatever they list. A device ignores it there, and leaves it
+out of `perm.granted` unless the peer's own special rules carry it.
+
 Camera, screen, control and display ids are **sensitive**. Any of the three
 may grant them, but since any holder of the invite link gets the defaults,
 apps warn when the defaults include one.
@@ -145,6 +152,7 @@ apps warn when the defaults include one.
 | `storage.write` | `fs.rename`, `fs.delete`, `fs.move`, and `fs.write` with `"replace":true` |
 | `camera.view`, `screen.view`, `screen.direct`, `control.input`, `control.direct` | screen, camera and control sessions (section 7) |
 | `display.show`, `display.direct` | extended display requests, and accepting them without asking (7.6) |
+| `forward.connect` | `fwd.open` to the ports this device exposes (section 8). Granted by special rules only |
 | `sync.offer` | the peer is sent `sync.offers` naming the folders it is a member of, and takes part in sync (6.1) |
 | `sync.receive` | the peer's `sync.offers` are shown, so this device can join its folders, and it takes part in sync (6.1) |
 
@@ -967,6 +975,85 @@ goes silent for 3 s; on macOS the system removes it with the process.
 One extended display at a time on each side in this version: a second
 request gets `busy`.
 
+## 8. Port forwarding
+
+A device can let chosen devices open TCP connections to ports on itself, so
+that ordinary programs (SSH, a database client, a web browser) work between
+two devices as if one could reach the other directly. Each connection is a
+*stream*: the *opener* asks, the *acceptor* connects to the port on its own
+loopback address and the two carry the bytes over their uconnect session.
+Nothing here changes what the session is: streams are end-to-end encrypted,
+direct or relayed, like every other message.
+
+### 8.1 Who may open a stream
+
+The acceptor answers `fwd.err` unless all of these hold:
+
+- it offers `forward` in `hello` (off unless its user turned it on):
+  otherwise `not_offered`;
+- the opener has proven its identity and holds `forward.connect` through
+  its **special rules** (section 4): otherwise `forbidden`;
+- the port is in the acceptor's list of **exposed ports**, which is empty
+  until its user adds one: otherwise `not_exposed`.
+
+There is no prompt per connection: one SSH session can open several, so
+granting the permission and exposing the port is the consent. The acceptor
+connects only to its own loopback address (IPv4, then IPv6); it is not a way
+into the acceptor's network. When the permission is withdrawn, the port is
+removed from the list or forwarding is turned off, the acceptor closes the
+streams that no longer pass these checks.
+
+An opener MUST NOT open a stream to a peer that has not proven its
+identity: whatever is typed into the stream goes to that device.
+
+### 8.2 Messages
+
+| type | from | fields / meaning |
+|---|---|---|
+| `fwd.open` | opener | nonzero u32 `id`, chosen by the opener and unique among its own unfinished streams; `port` (1-65535) |
+| `fwd.ok` | acceptor | `id`; `window`, the bytes of data the acceptor will hold unacknowledged (8.3) |
+| `fwd.err` | acceptor | `id`; `code`: `not_offered`, `forbidden`, `not_exposed`, `refused` (nothing listens there), `timeout` (no answer from the port in 10 s), `busy` (too many streams), `bad_request` |
+| `fwd.ack` | either | `id`, `mine`; `bytes`: this many more bytes of the stream's data have been delivered (8.3) |
+| `fwd.eof` | either | `id`, `mine`; the sender has no more data for this stream. The other direction stays open |
+| `fwd.close` | either | `id`, `mine`; the stream is over, in both directions. Sent once all data that can be sent has been, or at once when the stream is cut short |
+
+Each side numbers the streams it opens, so device A's stream 7 and device
+B's stream 7 are different streams. `mine` says which is meant: `true` when
+the sender of the message opened the stream, `false` when its receiver did.
+Data frames carry the same distinction in their kind: 5 for a stream the
+sender opened, 6 for one the receiver opened (section 2).
+
+After `fwd.ok`, both sides send data frames. A stream ends when both sides
+have sent `fwd.eof`, or when either sends `fwd.close`. A receiver ignores
+messages and frames for streams it does not know: they are the tail of a
+stream it already closed. When the session between the two devices ends,
+every stream between them ends with it, and each side closes its local
+connections.
+
+An opener that gets no `fwd.ok` or `fwd.err` within 20 s gives up and sends
+`fwd.close`.
+
+### 8.3 Flow control
+
+A stream must not flood the session, which also carries everything else.
+Each direction of a stream has a window: the opener's is the `window` of
+`fwd.ok`, and the acceptor uses the same figure for the data it sends. It
+MUST be at least 16384 and SHOULD be 262144.
+
+- A sender keeps count of the data bytes it has sent on the stream that no
+  `fwd.ack` has covered yet, and MUST NOT let that count exceed the window.
+  While it is at the window it stops reading from its local connection.
+- A receiver sends `fwd.ack` when the bytes have left its hands (written to
+  its local connection), not when they arrive. It SHOULD batch: an ack once
+  a quarter of the window is owed, or when nothing is left to deliver.
+- A data frame carries at most 32768 bytes of data.
+- A receiver that is sent more than the window allows closes the stream.
+
+### 8.4 Limits
+
+An acceptor serves at most 64 streams per peer and 256 in all (`busy`
+beyond that). Streams have no idle timeout of their own.
+
 ## Changes
 
 | revision | change |
@@ -984,6 +1071,7 @@ request gets `busy`.
 | screen/camera 1.2 | the viewer chooses the frame rate, width and (new `maxBitrate`) bitrate to receive, within the host's limits; `scr.stats` and the playout fields of `scr.report` (7.2); frames converted in parallel but sent in order; higher starting bitrates |
 | rules 1.1 | Permissions from special rules, the matching network rule and the defaults add up; special rules may be an exception that applies alone (4). Local policy only |
 | screen/camera 2.0 | media packets numbered in one sequence with repair packets, feedback datagrams every 50 ms in place of `scr.nack` and `scr.report`, a delay-gradient bandwidth estimate with pacing and a quality ladder, encoders without a keyframe schedule, a lag budget of one second on both ends, a slewed playout clock with an automatic buffer, media over UDP only (relay, never TCP) (7.1, 7.2). The media header changed shape: both ends update together |
+| forward 1.0 | port forwarding (section 8): `forward` service, `forward.connect` (special rules only), `fwd.open`, `fwd.ok`, `fwd.err`, `fwd.ack`, `fwd.eof`, `fwd.close`, kinds 5 and 6 |
 | identity | the proof context string (3) was `"uconnect-desktop identity v1"` before this revision; it is now the implementation-neutral `"uconnect identity v1"`. The `id` message keeps `"v":1`; peers from before and after do not verify each other's identity, so both ends update together. Connections and storage with default permissions are unaffected |
 
 Almost every change only adds messages, fields and codes, so an older peer

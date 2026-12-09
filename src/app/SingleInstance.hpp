@@ -6,6 +6,7 @@
 #include <QObject>
 
 class QLocalServer;
+class QLocalSocket;
 
 namespace ucd {
 
@@ -21,6 +22,10 @@ public:
 signals:
     // A later launch asked this instance to show itself.
     void activated();
+    // A connection that asked for something else: its first line, and the
+    // socket to answer on (src/app/ControlServer.hpp). The socket deletes
+    // itself when it disconnects.
+    void command(QLocalSocket* socket, const QByteArray& line);
 
 private:
     QLocalServer* server_ = nullptr;
