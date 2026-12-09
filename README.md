@@ -196,13 +196,19 @@ uconnect forward <device> <local>:<remote>
 uconnect ssh-config                  lines for ~/.ssh/config
 ```
 
-`<device>` is a device's name, its name as a host name (`my-laptop`, or
-`my-laptop.uc`), the start of its fingerprint, or its id. `--json` gives
+`<device>` is the start of a device's fingerprint (8 or more hex digits, as
+`uconnect devices` shows it) or its id. A device you gave special rules to
+can also be named: by its name, or its name as a host name (`my-laptop`, or
+`my-laptop.uc`). A name alone never picks a device without special rules,
+because any member of the topic can give its device any name; and a device
+whose name is itself 8 or more hex digits has to be picked by fingerprint. `--json` gives
 machine-readable output and `--profile <name>` picks the app's profile.
 
 **SSH between two computers.** On the computer to reach: turn on its SSH
 server, offer Port Forwarding, expose port 22, and give the other computer's
-special rules *Connect to ports*. On the computer you sit at:
+special rules *Connect to ports*. On the computer you sit at, give the other
+computer special rules too (they can be empty: it is what lets you use its
+name), then:
 
 ```
 uconnect ssh-config >> ~/.ssh/config
@@ -224,7 +230,11 @@ with its own keys or password: uConnect only carries the connection.
 | 7 | the port is not exposed, or nothing listens on it |
 
 A failure is one line on stderr, `uconnect: <code>: <text>`. `connect` writes
-nothing but the connection's bytes to stdout.
+nothing but the connection's bytes to stdout. It exits 0 only when the
+stream finished in both directions; a stream that was cut (the other device
+left, withdrew the permission, or uConnect disconnected) is exit 1 with
+`uconnect: cut`. When the other side finishes sending, `connect` goes on
+sending its input until that ends or stays silent for half a second.
 
 In a build folder the tool is `cli/uconnect`. `scripts/e2e-forward.sh` checks
 all of this on macOS with two copies of the app, including real `ssh` and

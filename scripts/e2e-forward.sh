@@ -116,36 +116,48 @@ start_app $B "Fwd B"
 wait_status $A && wait_status $B || { echo "the apps did not start; see $work" >&2; trap - EXIT; exit 1; }
 
 echo "--- finding each other"
-check "wait for B" 0 "$cli" --profile "$A" wait fwd-b --timeout 60
-check "wait for A, from B" 0 "$cli" --profile "$B" wait fwd-a --timeout 60
+seen() {  # profile, host: prints "key fingerprint" once that device is connected and proven
+    "$cli" --profile "$1" devices --json 2>/dev/null | python3 -c '
+import json, sys
+for d in json.load(sys.stdin)["devices"]:
+    if d["host"] == sys.argv[1] and d["connected"] and d["identity"] == "verified":
+        print(d["key"], d["fingerprint"].replace(" ", "")[:16])' "$2" 2>/dev/null
+}
+for _ in $(seq 300); do b_seen="$(seen $A fwd-b)"; a_seen="$(seen $B fwd-a)"; [[ -n "$b_seen" && -n "$a_seen" ]] && break; sleep 0.2; done
+key_b="${b_seen%% *}"; print_b="${b_seen##* }"; key_a="${a_seen%% *}"
+[[ -n "$key_a" && -n "$key_b" ]] && ok "A and B see each other, identities proven" || bad "they did not meet"
 check "status" 0 "$cli" --profile "$A" status --json
 check "devices" 0 "$cli" --profile "$A" devices
 grep -q '^fwd-b ' "$work/out" && ok "devices lists fwd-b" || bad "devices: $(cat "$work/out")"
 check "unknown device" 4 "$cli" --profile "$A" connect no-such-device "$echo_port"
 check "usage" 2 "$cli" --profile "$A" connect fwd-b
+check "a name without special rules picks nobody" 4 "$cli" --profile "$A" connect fwd-b "$echo_port"
+grep -q '^uconnect: not_trusted: ' "$work/err" && ok "says not_trusted" || bad "stderr: $(cat "$work/err")"
 
 echo "--- without the grant"
-check "not allowed yet" 6 "$cli" --profile "$A" connect fwd-b "$echo_port"
+check "not allowed yet, by fingerprint" 6 "$cli" --profile "$A" connect "$print_b" "$echo_port"
 grep -q '^uconnect: forbidden: ' "$work/err" && ok "says forbidden" || bad "stderr: $(cat "$work/err")"
 
-echo "--- B gives A's key the permission (special rules)"
-key_a="$("$cli" --profile "$B" devices --json | python3 -c 'import json,sys; print([d["key"] for d in json.load(sys.stdin)["devices"] if d["host"]=="fwd-a"][0])')"
+echo "--- B gives A's key the permission; A gives B special rules, so its name counts"
+stop_app $A
 stop_app $B
 defaults write "$(domain $B)" "special.$key_a.name" -string "Fwd A"
 defaults write "$(domain $B)" "special.$key_a.permissions" -array forward.connect
 defaults write "$(domain $B)" "special.$key_a.exception" -bool false
+defaults write "$(domain $A)" "special.$key_b.name" -string "Fwd B"
+defaults write "$(domain $A)" "special.$key_b.permissions" -array
+defaults write "$(domain $A)" "special.$key_b.exception" -bool false
+start_app $A "Fwd A"
 start_app $B "Fwd B"
-wait_status $B
-# A has to notice the old B is gone and meet the new one.
+wait_status $A && wait_status $B
 sleep 3
-check "wait for B again" 0 "$cli" --profile "$A" wait fwd-b --timeout 90
+check "wait for B, by name" 0 "$cli" --profile "$A" wait fwd-b --timeout 90
 for _ in $(seq 50); do "$cli" --profile "$A" devices | grep -q '^fwd-b .* yes ' && break; sleep 0.2; done
 check "devices shows the grant" 0 bash -c "'$cli' --profile $A devices | grep -q '^fwd-b .* yes '"
 
 echo "--- connect"
 got="$(printf 'hello over uconnect' | "$cli" --profile "$A" connect fwd-b "$echo_port")" && rc=0 || rc=$?
 [[ "$rc" == 0 && "$got" == "hello over uconnect" ]] && ok "echo through connect" || bad "echo: exit $rc, got '$got'"
-print_b="$("$cli" --profile "$A" devices --json | python3 -c 'import json,sys; print([d["fingerprint"] for d in json.load(sys.stdin)["devices"] if d["host"]=="fwd-b"][0][:19])')"
 got="$(printf 'by fingerprint' | "$cli" --profile "$A" connect "$print_b" "$echo_port")" && rc=0 || rc=$?
 [[ "$rc" == 0 && "$got" == "by fingerprint" ]] && ok "device named by the start of its fingerprint" || bad "fingerprint: exit $rc, got '$got'"
 head -c 10485760 /dev/urandom >"$work/big"
@@ -155,6 +167,27 @@ check "port not exposed" 7 "$cli" --profile "$A" connect fwd-b "$hidden_port"
 grep -q '^uconnect: not_exposed: ' "$work/err" && ok "says not_exposed" || bad "stderr: $(cat "$work/err")"
 check "nothing listening" 7 "$cli" --profile "$A" connect fwd-b "$dead_port"
 grep -q '^uconnect: refused: ' "$work/err" && ok "says refused" || bad "stderr: $(cat "$work/err")"
+
+echo "--- a stream that is cut is not a success"
+# stdin stays open and silent, as an idle terminal would
+mkfifo "$work/idle-in"
+exec 9<>"$work/idle-in"
+"$cli" --profile "$A" connect fwd-b "$echo_port" <"$work/idle-in" >/dev/null 2>"$work/cut.err" &
+cut_pid=$!
+( sleep 40; kill "$cut_pid" 2>/dev/null ) &
+watchdog=$!
+sleep 3
+stop_app $B
+rc=0; wait "$cut_pid" 2>/dev/null || rc=$?
+kill "$watchdog" 2>/dev/null || true
+exec 9>&-
+[[ "$rc" == 1 ]] && grep -q '^uconnect: cut: ' "$work/cut.err" && ok "the other device leaving mid-stream: exit 1, cut" \
+    || bad "cut: exit $rc, $(cat "$work/cut.err")"
+start_app $B "Fwd B"
+wait_status $B
+sleep 3
+check "wait for B after its restart" 0 "$cli" --profile "$A" wait fwd-b --timeout 90
+for _ in $(seq 50); do "$cli" --profile "$A" devices | grep -q '^fwd-b .* yes ' && break; sleep 0.2; done
 
 echo "--- forward"
 "$cli" --profile "$A" forward fwd-b "0:$echo_port" --json >"$work/forward.out" 2>"$work/forward.err" &

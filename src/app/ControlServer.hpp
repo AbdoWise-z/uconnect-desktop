@@ -32,10 +32,12 @@ public:
     // A connection whose first line was not "show".
     void adopt(QLocalSocket* socket, const QByteArray& firstLine);
 
-    // The device a person means by `selector`: its id, its exact name, its
-    // name as a host name ("My Laptop" -> my-laptop, with or without ".uc"),
-    // or the start of its fingerprint or key. Null with `code` set to
-    // no_such_device or ambiguous.
+    // The device a person means by `selector`: its id; the start (8 or more
+    // hex digits) of its fingerprint, key or id; or, only for a device with
+    // special rules here, its name or its name as a host name ("My Laptop"
+    // -> my-laptop, with or without ".uc"). Null with `code` set to
+    // no_such_device, ambiguous or not_trusted (the name is one a device
+    // without special rules gave itself).
     static const PeerRecord* resolve(const QVector<PeerRecord>& peers, const QString& selector, QString* code);
     static QString hostName(const QString& deviceName);
 

@@ -377,6 +377,8 @@ signals:
                              const QString& error);
     void storageActivityChanged();
     void forwardStreamsChanged();
+    // A listener from forwardListen() is gone: the session stopped.
+    void forwardListenerClosed(int handle);
     void syncChanged();
 
 private:

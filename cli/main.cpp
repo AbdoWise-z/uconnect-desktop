@@ -15,7 +15,9 @@
 // Exit codes: 0 done; 1 failed; 2 usage; 3 the app is not running or does not
 // allow the command line; 4 no such device; 5 not connected, or timed out;
 // 6 the device does not allow it; 7 the port is not exposed or nothing
-// listens there. Every failure is one line on stderr:
+// listens there. `connect` exits 0 only when the stream finished in both
+// directions; a stream that was cut is exit 1. Every failure is one line on
+// stderr:
 //   uconnect: <code>: <text>
 
 #include <cstdio>
@@ -31,6 +33,7 @@
 #include <QSemaphore>
 #include <QStringList>
 #include <QThread>
+#include <QTimer>
 
 #include "core/LocalControl.hpp"
 #include "core/forward/RawSocket.hpp"
@@ -50,7 +53,9 @@ enum Exit { Ok = 0, Failed = 1, Usage = 2, NoApp = 3, NoDevice = 4, NotConnected
 
 int exitCodeFor(const QString& code) {
     if (code == QLatin1String("app_not_running") || code == QLatin1String("cli_disabled")) return NoApp;
-    if (code == QLatin1String("no_such_device") || code == QLatin1String("ambiguous")) return NoDevice;
+    if (code == QLatin1String("no_such_device") || code == QLatin1String("ambiguous") ||
+        code == QLatin1String("not_trusted"))
+        return NoDevice;
     if (code == QLatin1String("not_connected") || code == QLatin1String("timeout")) return NotConnected;
     if (code == QLatin1String("forbidden")) return Forbidden;
     if (code == QLatin1String("refused") || code == QLatin1String("not_offered") || code == QLatin1String("not_exposed"))
@@ -185,15 +190,34 @@ int runConnect(App& app, const QString& device, int port) {
     // What may be read from stdin and not yet handed to the connection.
     static QSemaphore budget(1 << 20);
     bool open = false;
+    bool farDone = false;    // the far side has finished sending
+    bool inputDone = false;  // stdin is at its end, or no longer waited for
     QByteArray status;
+    const auto cut = [] { die(QStringLiteral("cut"), QStringLiteral("the connection was cut before it finished")); };
+    // Both directions are finished once what was taken from stdin has left.
+    const auto leaveWhenSent = [&, socket] {
+        if (farDone && inputDone && socket->pending() == 0) leave(Ok);
+    };
+    // After the far side finishes, input that is still coming is sent on;
+    // input that stays silent this long is taken to be over (an open
+    // terminal, a pipe nobody closes), as socat does.
+    auto* idle = new QTimer(qApp);
+    idle->setSingleShot(true);
+    idle->setInterval(500);
+    QObject::connect(idle, &QTimer::timeout, qApp, [&, socket] {
+        inputDone = true;
+        socket->shutdownWrite();
+        leaveWhenSent();
+    });
 
     QObject::connect(socket, &RawSocket::failed, qApp,
                      [] { die(QStringLiteral("failed"), QStringLiteral("the app's listener went away")); });
-    QObject::connect(socket, &RawSocket::broken, qApp, [] { leave(Failed); });
+    QObject::connect(socket, &RawSocket::broken, qApp, cut);
     QObject::connect(&app.socket, &QLocalSocket::disconnected, qApp,
                      [] { die(QStringLiteral("app_not_running"), QStringLiteral("the uConnect app went away")); });
     QObject::connect(socket, &RawSocket::written, qApp, [&](qint64 bytes) {
         if (open) budget.release(int(bytes));
+        leaveWhenSent();
     });
     QObject::connect(socket, &RawSocket::connected, qApp, [socket, token] {
         socket->write(token + '\n');
@@ -205,13 +229,24 @@ int runConnect(App& app, const QString& device, int port) {
             // The outcome first, one byte at a time so none of the stream is taken with it.
             const auto r = socket->read(open ? 65536 : 1, &chunk);
             if (r == RawSocket::Read::Nothing) return;
-            if (r == RawSocket::Read::Error) leave(Failed);
+            if (r == RawSocket::Read::Error) cut();
             if (r == RawSocket::Read::End) {
                 if (!open) die(QStringLiteral("failed"), QStringLiteral("the connection was closed before it opened"));
-                leave(Ok);
+                // The far side is done: whoever reads our stdout sees the end
+                // now, while what stdin still has goes out.
+                farDone = true;
+                std::fflush(stdout);
+#ifdef _WIN32
+                _close(1);
+#else
+                ::close(1);
+#endif
+                if (!inputDone) idle->start();
+                leaveWhenSent();
+                return;
             }
             if (open) {
-                if (!writeAll(chunk)) leave(Failed);
+                if (!writeAll(chunk)) die(QStringLiteral("output"), QStringLiteral("could not write to stdout"));
                 continue;
             }
             if (chunk != "\n") {
@@ -226,7 +261,7 @@ int runConnect(App& app, const QString& device, int port) {
             open = true;
             // From here on stdin feeds the connection; a thread, because
             // reading stdin blocks and Windows cannot wait on it otherwise.
-            std::thread([socket] {
+            std::thread([&, socket, idle] {
                 for (;;) {
                     char buffer[32768];
 #ifdef _WIN32
@@ -235,12 +270,20 @@ int runConnect(App& app, const QString& device, int port) {
                     const auto n = ::read(0, buffer, sizeof buffer);
 #endif
                     if (n <= 0) {
-                        QMetaObject::invokeMethod(qApp, [socket] { socket->shutdownWrite(); }, Qt::QueuedConnection);
+                        QMetaObject::invokeMethod(qApp, [&, socket, idle] {
+                            idle->stop();
+                            inputDone = true;
+                            socket->shutdownWrite();
+                            leaveWhenSent();
+                        }, Qt::QueuedConnection);
                         return;
                     }
                     budget.acquire(int(n));
-                    QMetaObject::invokeMethod(qApp, [socket, bytes = QByteArray(buffer, n)] { socket->write(bytes); },
-                                              Qt::QueuedConnection);
+                    QMetaObject::invokeMethod(qApp, [&, socket, idle, bytes = QByteArray(buffer, n)] {
+                        if (inputDone) return;  // taken to be over already
+                        if (farDone) idle->start();
+                        socket->write(bytes);
+                    }, Qt::QueuedConnection);
                 }
             }).detach();
         }
@@ -260,6 +303,12 @@ int runForward(App& app, const QString& device, const QString& spec, bool json) 
     if (json) outJson({{"address", "127.0.0.1"}, {"port", port}, {"device", name}, {"remotePort", remote}});
     else out(QStringLiteral("Listening on 127.0.0.1:%1, forwarding to port %2 on %3. Stop with Ctrl+C.").arg(port).arg(remote).arg(name));
     std::fflush(stdout);
+    // The app says so when it stops listening (its session stopped).
+    QObject::connect(&app.socket, &QLocalSocket::readyRead, qApp, [&app] {
+        if (!app.socket.canReadLine()) return;
+        const QJsonObject note = QJsonDocument::fromJson(app.socket.readLine()).object();
+        die(note.value("code").toString(QStringLiteral("stopped")), note.value("error").toString());
+    });
     QObject::connect(&app.socket, &QLocalSocket::disconnected, qApp,
                      [] { die(QStringLiteral("app_not_running"), QStringLiteral("the uConnect app went away")); });
     return QCoreApplication::exec();
@@ -276,8 +325,7 @@ int runWait(App& app, const QString& device, int seconds, bool json) {
             return Ok;
         }
         if (deadline.hasExpired())
-            die(answer.value("ok").toBool() ? QStringLiteral("not_connected") : QStringLiteral("no_such_device"),
-                QStringLiteral("%1 did not connect within %2 s").arg(device).arg(seconds));
+            die(QStringLiteral("timeout"), QStringLiteral("%1 did not connect within %2 s").arg(device).arg(seconds));
         QThread::msleep(300);
     }
 }

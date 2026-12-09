@@ -146,6 +146,7 @@ Session::Session(QObject* parent)
         },
         this);
     connect(forward_, &forward::ForwardService::logMessage, this, &Session::logMessage);
+    connect(forward_, &forward::ForwardService::listenerClosed, this, &Session::forwardListenerClosed);
     connect(forward_, &forward::ForwardService::streamsChanged, this,
             [this] { emit forwardStreamsChanged(forward_->streams()); });
     connect(forward_, &forward::ForwardService::activity, this,

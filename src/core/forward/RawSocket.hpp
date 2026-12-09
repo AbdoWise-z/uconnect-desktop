@@ -42,10 +42,12 @@ public:
     qint64 pending() const { return pending_; }
     // Stop sending once everything queued has left; reading goes on.
     void shutdownWrite();
-    // Send what is queued, then close and delete this object. For a stream
-    // that is over while its last bytes are still on their way out.
-    void finish();
-    // Close now and delete this object.
+    // Send what is queued, then end the connection and delete this object.
+    // clean: an ordinary close, which the other end reads as "finished".
+    // Otherwise a reset, so the program at the other end can tell that what
+    // it got was cut short.
+    void finish(bool clean = true);
+    // Reset the connection now and delete this object.
     void abort();
 
     bool isConnected() const { return connected_; }
@@ -65,7 +67,7 @@ private:
     void attach();
     void onWritable();
     void flush();
-    void closeNow();
+    void closeNow(bool reset = false);
 
     qintptr          fd_ = -1;
     QSocketNotifier* readNotifier_ = nullptr;
@@ -83,6 +85,7 @@ private:
     bool             shutdownWanted_ = false;
     bool             shutdownDone_ = false;
     bool             finishing_ = false;
+    bool             finishReset_ = false;
     bool             dead_ = false;
 };
 

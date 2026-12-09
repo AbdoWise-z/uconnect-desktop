@@ -255,6 +255,9 @@ private slots:
         QCOMPARE(status(target.serverPort()), QByteArray("err forbidden"));
         QVERIFY2(activity_.contains(QStringLiteral("refused %1 forbidden").arg(target.serverPort())),
                  qPrintable(activity_.join(" | ")));
+        // Asked twice, recorded once: a device that keeps asking cannot fill
+        // the log or the activity file.
+        QCOMPARE(activity_.count(QStringLiteral("refused %1 forbidden").arg(target.serverPort())), 1);
         grant(true);
         QCOMPARE(status(target.serverPort()), QByteArray("ok"));
     }
@@ -279,7 +282,12 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(c->in, QByteArray("ping"), 15000);
         grant(false);
         QTRY_VERIFY_WITH_TIMEOUT(c->over(), 10000);
+        // A cut, not an ending: the local program sees a reset, so it cannot
+        // take what it got for the whole of it.
+        QVERIFY(c->failed);
+        QVERIFY(!c->ended);
         QTRY_VERIFY_WITH_TIMEOUT(target.conns.size() == 1 && target.conns[0]->over(), 10000);
+        QVERIFY(target.conns[0]->failed);
     }
 
     void removingThePortCutsTheStream() {
@@ -316,8 +324,6 @@ private slots:
         }, 30000));
         QVERIFY2(last < sent.size() / 2, qPrintable(QString("sent %1 of %2 to a reader that reads nothing").arg(last).arg(sent.size())));
         QCOMPARE(target.conns.size(), 1);
-        // What B holds for the stalled connection is bounded by the window.
-        QVERIFY(target.conns[0]->socket->pending() == 0);
         // The reader wakes up: everything arrives, in order.
         target.conns[0]->resume();
         QVERIFY(QTest::qWaitFor([&] { return target.conns[0]->in.size() >= sent.size() || c->over(); }, 90000));

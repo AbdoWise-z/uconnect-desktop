@@ -1026,7 +1026,9 @@ sender opened, 6 for one the receiver opened (section 2).
 After `fwd.ok`, both sides send data frames. A stream ends when both sides
 have sent `fwd.eof`, or when either sends `fwd.close`. A receiver ignores
 messages and frames for streams it does not know: they are the tail of a
-stream it already closed. When the session between the two devices ends,
+stream it already closed. An implementation SHOULD let its local program
+tell the two endings apart: an ordinary close when both sides sent `fwd.eof`,
+a reset when the stream was closed or lost. When the session between the two devices ends,
 every stream between them ends with it, and each side closes its local
 connections.
 
@@ -1038,7 +1040,7 @@ An opener that gets no `fwd.ok` or `fwd.err` within 20 s gives up and sends
 A stream must not flood the session, which also carries everything else.
 Each direction of a stream has a window: the opener's is the `window` of
 `fwd.ok`, and the acceptor uses the same figure for the data it sends. It
-MUST be at least 16384 and SHOULD be 262144.
+MUST be at least 16384 and at most 262144; 262144 is the usual figure.
 
 - A sender keeps count of the data bytes it has sent on the stream that no
   `fwd.ack` has covered yet, and MUST NOT let that count exceed the window.

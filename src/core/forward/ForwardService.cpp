@@ -18,6 +18,9 @@ constexpr int    kRetryMs          = 20;
 constexpr int    kSweepMs          = 1000;
 constexpr int    kPrefaceTimeoutMs = 5000;
 constexpr int    kOneShotIdleMs    = 10'000;
+constexpr int    kRefusalNoteMs    = 60'000;
+constexpr size_t kMaxRefusalNotes  = 4096;
+constexpr size_t kMaxQueuedAnswers = 256;
 constexpr int    kPumpChunks       = 16;  // per turn of the event loop, per stream
 constexpr qint64 kMaxPeerWindow    = 4 * 1024 * 1024;
 constexpr size_t kFrameHeader      = 5;
@@ -90,10 +93,11 @@ ForwardService::ForwardService(SendFn send, AllowFn allowed, ProvenFn proven, QO
         for (const Key& key : late) {
             auto it = streams_.find(key);
             if (it == streams_.end()) continue;
-            if (it->second.wantsStatus) it->second.socket->write("err timeout\n");
+            const bool told = it->second.wantsStatus;
             emit logMessage(tr("Forwarding to port %1 on %2: no answer")
                                 .arg(it->second.port).arg(hex(std::get<0>(key)).left(8)));
-            end(key, true, true);
+            if (told) status(it->second, "err timeout\n");  // may end the stream: `it` is not used after
+            end(key, true, true, told);
         }
         if (streams_.empty()) sweep_->stop();
     });
@@ -161,8 +165,23 @@ int ForwardService::acceptedCount(const uconnect::DevId* peer) const {
 }
 
 void ForwardService::refuse(const uconnect::DevId& peer, quint32 id, quint16 port, const QString& code) {
-    control(peer, {{"t", "fwd.err"}, {"id", double(id)}, {"code", code}});
+    // Any member of the topic can ask, as often as it likes. A device that
+    // does not read its answers gets no more of them queued, and its asking
+    // is recorded once a minute per reason, so neither memory, the log nor
+    // the activity file grows with the number of requests.
+    const auto waiting = backlog_.find(peer);
+    if (waiting == backlog_.end() || waiting->second.size() < kMaxQueuedAnswers)
+        control(peer, {{"t", "fwd.err"}, {"id", double(id)}, {"code", code}});
+    if (refusalNoted_.size() >= kMaxRefusalNotes) refusalNoted_.clear();
+    QElapsedTimer& noted = refusalNoted_[{peer, code}];
+    if (noted.isValid() && noted.elapsed() < kRefusalNoteMs) return;
+    noted.start();
     emit activity(peer, QStringLiteral("refused"), port, code);
+}
+
+void ForwardService::status(Stream& s, const QByteArray& line) {
+    s.statusBytes += line.size();  // not the stream's data: never acknowledged
+    s.socket->write(line);
 }
 
 void ForwardService::onOpen(const uconnect::DevId& peer, const QJsonObject& message) {
@@ -242,13 +261,17 @@ int ForwardService::listen(const uconnect::DevId& peer, quint16 remotePort, quin
 void ForwardService::unlisten(int handle) {
     const auto it = listeners_.find(handle);
     if (it == listeners_.end()) return;
+    const bool keepStreams = it->second.oneShot;
     it->second.server->close();
     it->second.server->deleteLater();
     listeners_.erase(it);
 
     std::vector<Key> keys;
-    for (const auto& [key, s] : streams_)
-        if (s.listener == handle) keys.push_back(key);
+    for (auto& [key, s] : streams_) {
+        if (s.listener != handle) continue;
+        if (keepStreams) s.listener = 0;
+        else keys.push_back(key);
+    }
     for (const Key& key : keys) end(key, true, false);
     // Connections that had not presented their token yet.
     for (RawSocket* socket : findChildren<RawSocket*>(Qt::FindDirectChildrenOnly))
@@ -297,7 +320,7 @@ void ForwardService::openStream(int handle, RawSocket* socket, bool wantsStatus)
         if (wantsStatus) socket->write("err not_connected\n");
         emit logMessage(tr("Forwarding to %1 is not possible now: it is not connected, or has not proven its identity")
                             .arg(hex(peer).left(8)));
-        return socket->finish();
+        return socket->finish(wantsStatus);
     }
     quint32 id = 0;
     do {
@@ -326,14 +349,15 @@ void ForwardService::onOk(const uconnect::DevId& peer, const QJsonObject& messag
     Stream& s = it->second;
     const auto window = whole(message.value("window"), 0, qint64(1) << 53);
     if (!window || *window < kMinWindow) {
-        if (s.wantsStatus) s.socket->write("err bad_request\n");
-        return end(key, true, true);
+        const bool told = s.wantsStatus;
+        if (told) status(s, "err bad_request\n");
+        return end(key, true, true, told);
     }
     s.window = std::min(*window, kMaxPeerWindow);
     s.open   = true;
     if (s.wantsStatus) {
-        s.statusBytes += 3;
-        s.socket->write("ok\n");
+        status(s, "ok\n");
+        if (!streams_.count(key)) return;  // the write failed and ended it: `s` is gone
     }
     emit streamsChanged();
     s.socket->setReading(true);
@@ -349,8 +373,9 @@ void ForwardService::onErr(const uconnect::DevId& peer, const QJsonObject& messa
     const QString code = cleanCode(message.value("code").toString());
     emit logMessage(tr("Forwarding to port %1 on %2 was refused: %3")
                         .arg(it->second.port).arg(hex(peer).left(8), code));
-    if (it->second.wantsStatus) it->second.socket->write("err " + code.toLatin1() + '\n');
-    end(key, false, true);
+    const bool told = it->second.wantsStatus;
+    if (told) status(it->second, "err " + code.toLatin1() + '\n');
+    end(key, false, true, told);
 }
 
 // --- both ----------------------------------------------------------------------
@@ -496,10 +521,10 @@ void ForwardService::maybeDone(const Key& key) {
     const auto it = streams_.find(key);
     if (it == streams_.end()) return;
     const Stream& s = it->second;
-    if (s.sentEof && s.gotEof && s.held == 0) end(key, false, true);
+    if (s.sentEof && s.gotEof && s.held == 0) end(key, false, true, true);
 }
 
-void ForwardService::end(const Key& key, bool tell, bool flush) {
+void ForwardService::end(const Key& key, bool tell, bool flush, bool clean) {
     const auto it = streams_.find(key);
     if (it == streams_.end()) return;
     const Stream s = it->second;
@@ -507,7 +532,8 @@ void ForwardService::end(const Key& key, bool tell, bool flush) {
     const auto& [peer, mine, id] = key;
     if (tell) control(peer, {{"t", "fwd.close"}, {"id", double(id)}, {"mine", mine}});
     s.socket->disconnect(this);
-    if (flush) s.socket->finish();
+    if (clean) s.socket->finish(true);
+    else if (flush) s.socket->finish(false);
     else s.socket->abort();
     if (!mine && s.open)
         emit activity(peer, QStringLiteral("closed"), s.port,
@@ -522,18 +548,22 @@ void ForwardService::peerGone(const uconnect::DevId& peer) {
         if (std::get<0>(key) == peer) keys.push_back(key);
     for (const Key& key : keys) {
         auto it = streams_.find(key);
-        if (it != streams_.end() && it->second.wantsStatus && !it->second.open)
-            it->second.socket->write("err not_connected\n");
-        end(key, false, true);
+        const bool told = it != streams_.end() && it->second.wantsStatus && !it->second.open;
+        if (told) status(it->second, "err not_connected\n");
+        end(key, false, true, told);
     }
 }
 
 void ForwardService::reset() {
     backlog_.clear();
+    refusalNoted_.clear();
     retry_->stop();
     std::vector<int> handles;
     for (const auto& [handle, l] : listeners_) handles.push_back(handle);
-    for (const int handle : handles) unlisten(handle);
+    for (const int handle : handles) {
+        unlisten(handle);
+        emit listenerClosed(handle);
+    }
     std::vector<Key> keys;
     for (const auto& [key, s] : streams_) keys.push_back(key);
     for (const Key& key : keys) end(key, false, false);

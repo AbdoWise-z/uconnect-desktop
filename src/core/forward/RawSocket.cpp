@@ -261,7 +261,7 @@ void RawSocket::flush() {
     }
     if (sent > 0) emit written(sent);
     if (!dead_ && finishing_ && queue_.isEmpty()) {
-        closeNow();
+        closeNow(finishReset_);
         deleteLater();
     }
 }
@@ -275,9 +275,14 @@ void RawSocket::shutdownWrite() {
     }
 }
 
-void RawSocket::finish() {
-    if (dead_ || !connected_ || queue_.isEmpty()) return abort();
-    finishing_ = true;
+void RawSocket::finish(bool clean) {
+    if (dead_ || !connected_ || queue_.isEmpty()) {
+        closeNow(!clean);
+        deleteLater();
+        return;
+    }
+    finishing_   = true;
+    finishReset_ = !clean;
     setReading(false);
     disconnect(this, nullptr, nullptr, nullptr);  // nobody is listening any more
     connect(timer_, &QTimer::timeout, this, &RawSocket::abort);
@@ -285,11 +290,18 @@ void RawSocket::finish() {
 }
 
 void RawSocket::abort() {
-    closeNow();
+    closeNow(true);
     deleteLater();
 }
 
-void RawSocket::closeNow() {
+void RawSocket::closeNow(bool reset) {
+    if (reset && connected_ && fd_ != -1) {
+        // Linger 0: closing sends a reset instead of an orderly end.
+        struct linger now {};
+        now.l_onoff  = 1;
+        now.l_linger = 0;
+        setsockopt(NativeSocket(fd_), SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&now), sizeof now);
+    }
     dead_       = true;
     connected_  = false;
     connecting_ = false;

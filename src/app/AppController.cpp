@@ -262,6 +262,7 @@ AppController::AppController(const LaunchOptions& options, QObject* parent) : QO
     connect(sync, &SyncService::event, this, &AppController::addSyncEvent);
     connect(&peers_, &PeerListModel::changed, this, &AppController::syncChanged);  // who is online
     connect(this, &AppController::specialRulesChanged, this, &AppController::syncChanged);
+    connect(session_, &Session::forwardListenerClosed, this, &AppController::forwardListenerClosed);
     connect(session_, &Session::forwardStreamsChanged, this, [this](const QVariantList& streams) {
         forwardStreams_.clear();
         for (const QVariant& v : streams) {
@@ -287,6 +288,12 @@ AppController::AppController(const LaunchOptions& options, QObject* parent) : QO
                 const QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
                                    + QStringLiteral("/forward-activity.jsonl");
                 QDir().mkpath(QFileInfo(path).absolutePath());
+                // Kept from growing without end: past 1 MB the file becomes
+                // the one older file, replacing the last.
+                if (QFileInfo(path).size() > 1024 * 1024) {
+                    QFile::remove(path + QStringLiteral(".old"));
+                    QFile::rename(path, path + QStringLiteral(".old"));
+                }
                 QFile file(path);
                 if (file.open(QIODevice::Append | QIODevice::Text))
                     file.write(QJsonDocument(QJsonObject{

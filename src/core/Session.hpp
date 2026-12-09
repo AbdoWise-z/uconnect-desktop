@@ -201,10 +201,12 @@ signals:
     // StorageService::activity(). `identityKey` is empty if unproven.
     void storageActivity(const QString& devId, const QString& deviceName, const QString& identityKey,
                          const QString& action, const QString& path, const QString& detail);
-    // Another device opened, closed or was refused a connection to one of
-    // this device's ports; see ForwardService::activity().
     // The live forwarded streams, whenever one begins or ends.
     void forwardStreamsChanged(const QVariantList& streams);
+    // A forwarding listener was closed because the session stopped.
+    void forwardListenerClosed(int handle);
+    // Another device opened, closed or was refused a connection to one of
+    // this device's ports; see ForwardService::activity().
     void forwardActivity(const QString& devId, const QString& deviceName, const QString& identityKey,
                          const QString& action, int port, const QString& detail);
 

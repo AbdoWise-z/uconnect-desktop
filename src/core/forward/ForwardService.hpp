@@ -88,7 +88,9 @@ public:
     // without one. Returns a handle (> 0), or 0 with `error` set.
     int listen(const uconnect::DevId& peer, quint16 remotePort, quint16 localPort, const QByteArray& token,
                bool oneShot, quint16* boundPort, QString* error);
-    // Stops listening and closes the streams that came through it.
+    // Stops listening. Streams that came through it are closed, except a
+    // one-shot listener's: that one connection lives as long as its own
+    // local socket, so its last bytes still go out after the asker has left.
     void unlisten(int handle);
 
     // --- from the Session --------------------------------------------------
@@ -105,6 +107,9 @@ public:
 signals:
     // The set of live streams changed.
     void streamsChanged();
+    // A listener was closed by the service itself (the session stopped), not
+    // by unlisten(): whoever asked for it should know.
+    void listenerClosed(int handle);
     // A stream another device opened here began or ended, or was refused:
     // `action` is "opened", "closed" or "refused"; `detail` the refusal code,
     // or the byte counts of a closed one.
@@ -156,8 +161,13 @@ private:
     void sendAck(const Key& key, Stream& s, bool force);
     void maybeDone(const Key& key);
     // Ends a stream. `tell`: send fwd.close. `flush`: let what is queued for
-    // the local connection leave first.
-    void end(const Key& key, bool tell, bool flush);
+    // the local connection leave first. `clean`: both sides finished, or the
+    // local program was told the outcome in words: the local connection is
+    // closed normally. Otherwise it is reset, so the local program can tell
+    // a stream that was cut from one that finished.
+    void end(const Key& key, bool tell, bool flush, bool clean = false);
+    // Writes a status line ("ok", "err <code>") to a token connection.
+    void status(Stream& s, const QByteArray& line);
     void refuse(const uconnect::DevId& peer, quint32 id, quint16 port, const QString& code);
     void recheckAccepted();
     bool acceptable(const uconnect::DevId& peer, quint16 port, QString* code) const;
@@ -183,6 +193,9 @@ private:
     // Messages the session's queue had no room for, in order, per peer.
     std::map<uconnect::DevId, std::vector<std::vector<uint8_t>>> backlog_;
     QTimer* retry_ = nullptr;
+    // When a refusal was last recorded, per device and reason: a device that
+    // keeps asking is recorded once a minute, not once a message.
+    std::map<std::pair<uconnect::DevId, QString>, QElapsedTimer> refusalNoted_;
     QTimer* sweep_ = nullptr;
 };
 

@@ -26,6 +26,7 @@ QJsonObject describe(const PeerRecord& p) {
         {"fingerprint", p.fingerprint},
         {"key", p.identityKey},
         {"grantedToMe", QJsonArray::fromStringList(p.grantedToMe)},
+        {"special", p.special},
     };
 }
 
@@ -41,7 +42,20 @@ QString hexOnly(const QString& s) {
 
 }  // namespace
 
-ControlServer::ControlServer(AppController* app, QObject* parent) : QObject(parent), app_(app) {}
+ControlServer::ControlServer(AppController* app, QObject* parent) : QObject(parent), app_(app) {
+    // The session stopped and took a listener with it: tell the tool that
+    // holds it, which would otherwise go on saying it is listening.
+    connect(app_, &AppController::forwardListenerClosed, this, [this](int handle) {
+        for (auto it = listeners_.begin(); it != listeners_.end(); ++it) {
+            if (!it.value().removeAll(handle)) continue;
+            QLocalSocket* socket = it.key();
+            fail(socket, QStringLiteral("stopped"),
+                 tr("uConnect stopped listening: it disconnected from the topic or restarted its connection."));
+            socket->disconnectFromServer();
+            return;  // the map may have changed
+        }
+    });
+}
 
 QString ControlServer::hostName(const QString& deviceName) {
     QString out;
@@ -74,16 +88,12 @@ const PeerRecord* ControlServer::resolve(const QVector<PeerRecord>& peers, const
         *code = QStringLiteral("no_such_device");
         return nullptr;
     }
-    // Most exact first; a tier with two matches stops the search.
+    // An exact id first. Then: anything that reads as a fingerprint, key or
+    // id (8 or more hex digits) is only ever compared with those, never with
+    // a name, because a name is the other device's own claim and could be
+    // made to look like someone else's fingerprint.
     if (const auto* p = pick([&](const PeerRecord& r) { return r.devId.compare(sel, Qt::CaseInsensitive) == 0; })) return p;
     if (!code->isEmpty()) return nullptr;
-    if (const auto* p = pick([&](const PeerRecord& r) { return r.hasHello && r.name == sel; })) return p;
-    if (!code->isEmpty()) return nullptr;
-    const QString host = hostName(sel);
-    if (!host.isEmpty()) {
-        if (const auto* p = pick([&](const PeerRecord& r) { return r.hasHello && hostName(r.name) == host; })) return p;
-        if (!code->isEmpty()) return nullptr;
-    }
     const QString hex = hexOnly(sel);
     if (hex.size() >= 8) {
         if (const auto* p = pick([&](const PeerRecord& r) {
@@ -92,8 +102,25 @@ const PeerRecord* ControlServer::resolve(const QVector<PeerRecord>& peers, const
                        r.devId.startsWith(hex, Qt::CaseInsensitive);
             }))
             return p;
-        if (!code->isEmpty()) return nullptr;
+        if (code->isEmpty()) *code = QStringLiteral("no_such_device");
+        return nullptr;
     }
+    // A name picks a device only among those this device has special rules
+    // for, that is, whose fingerprint its user compared. Any member of the
+    // topic can give its device any name.
+    const QString host = hostName(sel);
+    const auto named = [&](const PeerRecord& r) {
+        return r.hasHello && (r.name == sel || (!host.isEmpty() && hostName(r.name) == host));
+    };
+    if (const auto* p = pick([&](const PeerRecord& r) { return r.special && r.name == sel && r.hasHello; })) return p;
+    if (!code->isEmpty()) return nullptr;
+    if (const auto* p = pick([&](const PeerRecord& r) { return r.special && named(r); })) return p;
+    if (!code->isEmpty()) return nullptr;
+    for (const PeerRecord& r : peers)
+        if (named(r)) {
+            *code = QStringLiteral("not_trusted");
+            return nullptr;
+        }
     *code = QStringLiteral("no_such_device");
     return nullptr;
 }
@@ -133,6 +160,10 @@ void ControlServer::onLine(QLocalSocket* socket, const QByteArray& line) {
         fail(socket, code,
              code == QLatin1String("ambiguous")
                  ? tr("More than one device matches \"%1\"; use its fingerprint.").arg(request.value("device").toString())
+                 : code == QLatin1String("not_trusted")
+                 ? tr("A device calls itself \"%1\", but this device has no special rules for it, and anyone in the topic can "
+                      "use that name. Use its fingerprint (uconnect devices), or add special rules for it in the app.")
+                       .arg(request.value("device").toString())
                  : tr("No device matches \"%1\".").arg(request.value("device").toString()));
     };
 
