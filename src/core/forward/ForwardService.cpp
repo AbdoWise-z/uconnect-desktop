@@ -282,8 +282,16 @@ void ForwardService::accepted(int handle, qintptr descriptor) {
     const auto it = listeners_.find(handle);
     RawSocket* socket = RawSocket::adopt(descriptor, this);
     if (it == listeners_.end()) return socket->abort();
-    if (it->second.oneShot) it->second.server->close();
-    if (it->second.token.isEmpty()) return openStream(handle, socket, false);
+    // A one-shot listener is for one caller. With a token, that is the first
+    // connection to present it, not the first to arrive: another local program
+    // connecting first must not use the listener up.
+    if (it->second.token.isEmpty()) {
+        if (it->second.oneShot) {
+            it->second.used = true;
+            it->second.server->close();
+        }
+        return openStream(handle, socket, false);
+    }
 
     // The token first, on a line of its own; nothing is forwarded before it.
     socket->setProperty("ucdPreface", handle);
@@ -298,7 +306,11 @@ void ForwardService::accepted(int handle, qintptr descriptor) {
         if (r != RawSocket::Read::Data) return socket->abort();
         got->append(chunk);
         if (got->size() < want) return;
-        if (*got != l->second.token + '\n') return socket->abort();
+        if (*got != l->second.token + '\n' || l->second.used) return socket->abort();
+        if (l->second.oneShot) {
+            l->second.used = true;
+            l->second.server->close();
+        }
         socket->setProperty("ucdPreface", QVariant());
         socket->setReading(false);
         socket->disconnect(this);

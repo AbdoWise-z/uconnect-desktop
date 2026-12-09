@@ -587,6 +587,7 @@ if (UCD_BUILD_TESTS)
     ucd_add_test(SettingsTest)
     target_sources(SettingsTest PRIVATE
         src/app/AppController.cpp src/app/AppController.hpp
+        src/app/ControlServer.cpp src/app/ControlServer.hpp
         src/app/PeerListModel.cpp src/app/PeerListModel.hpp
         src/app/TransferListModel.cpp src/app/TransferListModel.hpp
         src/app/TrayIcon.cpp src/app/TrayIcon.hpp

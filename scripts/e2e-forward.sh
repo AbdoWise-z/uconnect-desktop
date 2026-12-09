@@ -129,6 +129,8 @@ key_b="${b_seen%% *}"; print_b="${b_seen##* }"; key_a="${a_seen%% *}"
 check "status" 0 "$cli" --profile "$A" status --json
 check "devices" 0 "$cli" --profile "$A" devices
 grep -q '^fwd-b ' "$work/out" && ok "devices lists fwd-b" || bad "devices: $(cat "$work/out")"
+# A terminal, an SSH login and the app do not always share TMPDIR.
+check "status, from a shell with another TMPDIR" 0 env TMPDIR="$work" "$cli" --profile "$A" status
 check "unknown device" 4 "$cli" --profile "$A" connect no-such-device "$echo_port"
 check "usage" 2 "$cli" --profile "$A" connect fwd-b
 check "a name without special rules picks nobody" 4 "$cli" --profile "$A" connect fwd-b "$echo_port"

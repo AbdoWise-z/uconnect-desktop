@@ -144,6 +144,7 @@ private:
         quint16         remotePort = 0;
         QByteArray      token;
         bool            oneShot = false;
+        bool            used    = false;  // a one-shot listener that has its connection
     };
 
     void onOpen(const uconnect::DevId& peer, const QJsonObject& message);

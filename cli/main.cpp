@@ -134,9 +134,10 @@ struct App {
     QLocalSocket socket;
 
     void open() {
-        socket.connectToServer(ucd::localControlName(QCoreApplication::organizationName(),
-                                                     QCoreApplication::applicationName()));
-        if (!socket.waitForConnected(1500))
+        const QString name = ucd::localControlName(QCoreApplication::organizationName(),
+                                                   QCoreApplication::applicationName());
+        if (ucd::localControlIsOurs(name)) socket.connectToServer(name);
+        if (socket.state() == QLocalSocket::UnconnectedState || !socket.waitForConnected(1500))
             die(QStringLiteral("app_not_running"), QStringLiteral("the uConnect app is not running (for this profile)"));
     }
     // The answer; ends the program on a refusal unless `tolerate` lists its code.

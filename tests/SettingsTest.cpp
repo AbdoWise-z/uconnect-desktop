@@ -9,6 +9,7 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickStyle>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -18,6 +19,7 @@
 #include <memory>
 
 #include "app/AppController.hpp"
+#include "app/ControlServer.hpp"
 #include "app/QrImage.hpp"
 #include "app/LoginItem.hpp"
 
@@ -529,6 +531,70 @@ private slots:
         QVERIFY(!controller_->launchAtLogin());
         QVERIFY(!ucd::login::isEnabled(name));
         QVERIFY(ucd::login::command(name).isEmpty());
+    }
+
+    // What `uconnect connect <device>` picks: src/app/ControlServer.hpp.
+    void theCommandLinePicksADeviceByKeyOrByATrustedName() {
+        const auto peer = [](const QString& id, const QString& name, const QString& key, bool special) {
+            ucd::PeerRecord r;
+            r.devId       = id;
+            r.name        = name;
+            r.hasHello    = true;
+            r.identityKey = key;
+            r.fingerprint = key.left(16).toUpper().replace(QRegularExpression("(.{4})(?!$)"), "\\1 ");
+            r.special     = special;
+            return r;
+        };
+        const QString idLaptop = QString(32, 'a'), idPhone = QString(32, 'b'), idGuest = QString(32, 'c');
+        const QString keyLaptop = "1122334455667788" + QString(48, '0');
+        const QString keyPhone  = "99aabbccddeeff00" + QString(48, '0');
+        const QString keyGuest  = "deadbeefcafe0123" + QString(48, '0');
+        QVector<ucd::PeerRecord> peers{
+            peer(idLaptop, "My Laptop", keyLaptop, true),
+            peer(idPhone, "Phone", keyPhone, true),
+            peer(idGuest, "Guest", keyGuest, false),
+        };
+        const auto pick = [&](const QString& selector) {
+            QString code;
+            const ucd::PeerRecord* r = ucd::ControlServer::resolve(peers, selector, &code);
+            return r ? r->devId : code;
+        };
+        // A trusted device: its name, its name as a host, with or without ".uc".
+        QCOMPARE(pick("My Laptop"), idLaptop);
+        QCOMPARE(pick("my-laptop"), idLaptop);
+        QCOMPARE(pick("my-laptop.uc"), idLaptop);
+        QCOMPARE(pick("Phone.UC"), idPhone);
+        // Any device: its id, or the start of its key, fingerprint or id.
+        QCOMPARE(pick(idGuest), idGuest);
+        QCOMPARE(pick("deadbeef"), idGuest);
+        QCOMPARE(pick("DEAD BEEF CAFE"), idGuest);
+        QCOMPARE(pick("11223344"), idLaptop);
+        QCOMPARE(pick(QString(8, 'b')), idPhone);
+        // A name alone picks nobody without special rules.
+        QCOMPARE(pick("Guest"), QString("not_trusted"));
+        QCOMPARE(pick("guest.uc"), QString("not_trusted"));
+        QCOMPARE(pick("Nobody"), QString("no_such_device"));
+        QCOMPARE(pick(""), QString("no_such_device"));
+        QCOMPARE(pick("0000aaaa1111"), QString("no_such_device"));
+        // Too short to be a key: read as a name, and no device has it.
+        QCOMPARE(pick("deadbee"), QString("no_such_device"));
+
+        // A device that names itself after someone's fingerprint is not
+        // picked by it: eight hex digits are never compared with names.
+        peers.append(peer(QString(32, 'd'), "11223344", "5555555555555555" + QString(48, '0'), false));
+        QCOMPARE(pick("11223344"), idLaptop);
+        // Nor does one that copies a trusted device's name get in its way,
+        // but two trusted devices with one name are ambiguous.
+        peers.append(peer(QString(32, 'e'), "Phone", "6666666666666666" + QString(48, '0'), false));
+        QCOMPARE(pick("Phone"), idPhone);
+        peers.append(peer(QString(32, 'f'), "phone", "7777777777777777" + QString(48, '0'), true));
+        QCOMPARE(pick("Phone"), idPhone);  // the exact name wins
+        QCOMPARE(pick("phone.uc"), QString(32, 'f'));
+        QCOMPARE(pick("PHONE"), QString("ambiguous"));
+        // So is a key prefix two devices share.
+        peers.append(peer(QString(32, '1'), "Twin", "deadbeefcafe9999" + QString(48, '0'), false));
+        QCOMPARE(pick("deadbeef"), QString("ambiguous"));
+        QCOMPARE(pick("deadbeefcafe0"), idGuest);
     }
 
     void minimizedOpensTheWindowWithoutATray() {

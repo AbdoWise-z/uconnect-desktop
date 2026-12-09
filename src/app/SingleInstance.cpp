@@ -24,8 +24,8 @@ QString serverName() {
 SingleInstance::SingleInstance(QObject* parent) : QObject(parent) {
     const QString name = serverName();
     QLocalSocket running;
-    running.connectToServer(name);
-    if (running.waitForConnected(1000)) {
+    if (localControlIsOurs(name)) running.connectToServer(name);
+    if (running.state() != QLocalSocket::UnconnectedState && running.waitForConnected(1000)) {
 #ifdef Q_OS_WIN
         // Windows only lets the foreground process raise a window; this
         // launch is it, so hand that on to the running instance.

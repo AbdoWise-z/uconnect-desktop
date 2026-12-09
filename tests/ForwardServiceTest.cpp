@@ -262,6 +262,42 @@ private slots:
         QCOMPARE(status(target.serverPort()), QByteArray("ok"));
     }
 
+    void aOneShotListenerWaitsForItsToken() {
+        Target target(Target::Echo);
+        restore({target.serverPort()});
+        const QByteArray token = "0123456789abcdef0123456789abcdef";
+        quint16 local = 0;
+        QString error;
+        const int handle = a_->forward()->listen(devB_, target.serverPort(), 0, token, true, &local, &error);
+        QVERIFY2(handle, qPrintable(error));
+        handles_ << handle;
+        // Another local program gets there first, without the token.
+        Conn* stranger = new Conn(RawSocket::connectLoopback(local, this), this);
+        stranger->socket->write("ffffffffffffffffffffffffffffffff\nhello");
+        QTRY_VERIFY_WITH_TIMEOUT(stranger->over(), 10000);
+        QVERIFY(target.conns.isEmpty());
+        // The caller the listener was made for still gets in ...
+        Conn* c = new Conn(RawSocket::connectLoopback(local, this), this);
+        c->socket->write(token + "\nping");
+        QTRY_COMPARE_WITH_TIMEOUT(c->in, QByteArray("ok\nping"), 30000);
+        // ... and is the only one: the listener is closed after it.
+        Conn* late = new Conn(RawSocket::connectLoopback(local, this), this);
+        late->socket->write(token + "\nping");
+        QTRY_VERIFY_WITH_TIMEOUT(late->over(), 10000);
+        QVERIFY(late->in.isEmpty());
+        // Its stream outlives the listener (the tool that asked may be gone);
+        // it ends when the caller does.
+        c->socket->abort();
+        QTRY_VERIFY_WITH_TIMEOUT(a_->forward()->streams().isEmpty() && b_->forward()->streams().isEmpty(), 10000);
+    }
+
+    void aDeviceGetsSixtyFourStreams() {
+        Target target(Target::Echo);
+        restore({target.serverPort()});
+        for (int i = 0; i < 64; ++i) QCOMPARE(status(target.serverPort()), QByteArray("ok"));
+        QCOMPARE(status(target.serverPort()), QByteArray("err busy"));
+    }
+
     void aWrongTokenGetsNothing() {
         Target target(Target::Echo);
         restore({target.serverPort()});
