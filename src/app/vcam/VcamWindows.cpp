@@ -19,10 +19,13 @@ namespace ucd::vcam {
 
 namespace channel = uconnect::vcam;
 
-namespace {
-
 // From the Windows SDK's mfvirtualcamera.h, which MinGW lacks. The layout must
 // match it exactly: only the pointer comes from Windows, never a QueryInterface.
+//
+// Not in the unnamed namespace below: nothing in this file implements these
+// interfaces, and for a type no other file can see, GCC (15, -O2) takes that
+// to mean nothing does. It then compiles camera_->Start() and its siblings as
+// direct calls to __cxa_pure_virtual, which crash.
 struct IMFCameraSyncObject;
 struct IMFVirtualCamera : public IMFAttributes {
     virtual HRESULT STDMETHODCALLTYPE AddDeviceSourceInfo(LPCWSTR info) = 0;
@@ -40,6 +43,8 @@ struct IMFVirtualCamera : public IMFAttributes {
                                                           LONG adjustment, IMFCameraSyncObject** object) = 0;
     virtual HRESULT STDMETHODCALLTYPE Shutdown() = 0;
 };
+namespace {
+
 enum { kSoftwareCameraSource = 0, kLifetimeSession = 0, kAccessCurrentUser = 0 };
 using CreateVirtualCamera = HRESULT(WINAPI*)(int type, int lifetime, int access, LPCWSTR friendlyName,
                                              LPCWSTR sourceId, const GUID* categories, ULONG categoryCount,
