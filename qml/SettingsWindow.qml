@@ -25,6 +25,7 @@ Window {
         { id: "screen", title: Theme.serviceLabel("screen"), depth: 1, parent: "services", icon: "screen", keywords: "display" },
         { id: "control", title: Theme.serviceLabel("control"), depth: 1, parent: "services", icon: "mouse", keywords: "mouse keyboard" },
         { id: "display", title: Theme.serviceLabel("display"), depth: 1, parent: "services", icon: "cast", keywords: "monitor second screen extend driver tablet" },
+        { id: "forward", title: Theme.serviceLabel("forward"), depth: 1, parent: "services", icon: "lan", keywords: "port ports ssh tunnel command line cli terminal agent" },
         { id: "sync", title: qsTr("Synced Folders"), depth: 1, parent: "services", icon: "sync", keywords: "sync folders notifications tray conflicts deletes kept trash rules ignore skip" },
         { id: "sharing", title: qsTr("Sharing"), depth: 0, icon: "share", keywords: "camera screen display video encoder codec stop shortcut hotkey" },
         { id: "watching", title: qsTr("Watching"), depth: 0, icon: "visibility", keywords: "view watch control other devices keyboard webcam virtual camera" },
@@ -168,6 +169,8 @@ Window {
         property var readOnlyFolders: []
         property string downloadFolder
         property int maxUploadMB: 0
+        property string exposedPorts: ""  // as typed: "22, 8080"
+        property bool cliEnabled
         property var defaultPermissions: []
         property var removeSpecial: []  // public keys whose special rules to drop
         property var networkRules: []   // this topic's, [{pattern,label,perms}]
@@ -176,6 +179,15 @@ Window {
         property var display: ({})
     }
 
+    // "22, 8080" -> [22, 8080]; anything that is not a port is left out.
+    function parsePorts(text) {
+        const out = []
+        for (const part of text.split(/[\s,;]+/)) {
+            const n = Number(part)
+            if (part !== "" && Number.isInteger(n) && n >= 1 && n <= 65535 && out.indexOf(n) < 0) out.push(n)
+        }
+        return out.sort((a, b) => a - b)
+    }
     function sameServices(a, b) {
         return a.slice().sort().join() === b.slice().sort().join()
     }
@@ -395,6 +407,8 @@ Window {
                                      || !sameServices(draft.readOnlyFolders, App.readOnlyFolders)
                                      || draft.downloadFolder !== App.downloadFolder
                                      || draft.maxUploadMB !== App.maxUploadMB
+                                     || parsePorts(draft.exposedPorts).join() !== App.exposedPorts.join()
+                                     || draft.cliEnabled !== App.cliEnabled
                                      || !sameServices(draft.defaultPermissions, App.defaultPermissions)
                                      || draft.removeSpecial.length > 0
                                      || JSON.stringify(draft.networkRules) !== JSON.stringify(App.networkRules)
@@ -420,6 +434,8 @@ Window {
         draft.readOnlyFolders = App.readOnlyFolders.slice()
         draft.downloadFolder = App.downloadFolder
         draft.maxUploadMB = App.maxUploadMB
+        draft.exposedPorts = App.exposedPorts.join(", ")
+        draft.cliEnabled = App.cliEnabled
         draft.defaultPermissions = App.defaultPermissions.slice()
         draft.removeSpecial = []
         draft.networkRules = JSON.parse(JSON.stringify(App.networkRules))
@@ -447,6 +463,8 @@ Window {
             readOnlyFolders: draft.readOnlyFolders.filter(f => draft.sharedFolders.indexOf(f) >= 0),
             downloadFolder: draft.downloadFolder,
             maxUploadMB: draft.maxUploadMB,
+            exposedPorts: parsePorts(draft.exposedPorts),
+            cliEnabled: draft.cliEnabled,
             defaultPermissions: draft.defaultPermissions,
             removeSpecial: draft.removeSpecial,
             networkRules: draft.networkRules,
@@ -969,7 +987,7 @@ Window {
             spacing: 8
             TitledSeparator { text: qsTr("Offered to Other Devices") }
             Repeater {
-                model: Theme.services
+                model: Theme.allServices
                 delegate: ColumnLayout {
                     required property string modelData
                     spacing: 2
@@ -987,6 +1005,75 @@ Window {
                 Layout.fillWidth: true
                 Layout.topMargin: 12
                 text: qsTr("Screen and camera requests need special or network rules that allow them, and host consent. Remote control also requires a control grant.")
+            }
+        }
+    }
+
+    Component {
+        id: forwardPage
+        ColumnLayout {
+            spacing: 8
+
+            TitledSeparator { text: qsTr("Availability") }
+            UCheckBox {
+                text: qsTr("Let devices you allow connect to ports on this computer")
+                checked: dlg.offers("forward")
+                onToggled: dlg.setOffered("forward", checked)
+            }
+            Indented {
+                Help {
+                    text: qsTr("A device can connect only if its special rules include Port Forwarding › Connect to ports, and only to the ports listed below. Network rules and default permissions never allow it. Whoever connects still has to sign in to whatever listens on the port.")
+                }
+            }
+
+            TitledSeparator { text: qsTr("Exposed Ports") }
+            UTextField {
+                Layout.fillWidth: true
+                placeholderText: qsTr("For example: 22, 8080")
+                text: draft.exposedPorts
+                onTextEdited: draft.exposedPorts = text
+            }
+            Help {
+                text: qsTr("Ports on this computer, separated by commas. 22 is SSH. Leave it empty to expose nothing.")
+            }
+            Banner {
+                Layout.fillWidth: true
+                visible: dlg.offers("forward") && dlg.parsePorts(draft.exposedPorts).length === 0
+                text: qsTr("No port is exposed, so no device can connect yet.")
+            }
+
+            TitledSeparator { text: qsTr("Command Line") }
+            UCheckBox {
+                text: qsTr("Allow the uconnect command-line tool to use this app")
+                checked: draft.cliEnabled
+                onToggled: draft.cliEnabled = checked
+            }
+            Indented {
+                Help {
+                    text: qsTr("Programs you run on this computer can then list your devices and connect to the ports they expose to you, for example: ssh through \"uconnect connect\". Any program running as you can do the same.")
+                }
+            }
+
+            TitledSeparator { text: qsTr("Connections Now") }
+            Help {
+                visible: App.forwardStreams.length === 0
+                text: qsTr("None.")
+            }
+            Repeater {
+                model: App.forwardStreams
+                delegate: Text {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    color: Theme.text
+                    text: modelData.incoming ? qsTr("%1 is connected to port %2 here").arg(modelData.device).arg(modelData.port)
+                                             : qsTr("This computer is connected to port %2 on %1").arg(modelData.device).arg(modelData.port)
+                }
+            }
+            UButton {
+                visible: App.forwardStreams.some(s => s.incoming)
+                text: qsTr("Disconnect Other Devices")
+                onClicked: App.cutForwardStreams()
             }
         }
     }
@@ -1628,6 +1715,7 @@ Window {
         case "screen":
         case "control":
         case "display": return servicePage
+        case "forward": return forwardPage
         case "sync": return syncPage
         case "sharing": return sharingPage
         case "watching": return watchingPage

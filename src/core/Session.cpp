@@ -128,6 +128,35 @@ Session::Session(QObject* parent)
         },
         this,
         [this](const uconnect::DevId& dev) { return permissionsFor(dev).contains(perm::SyncOffer); });
+    // Forwarding is for a device that proved who it is and holds the
+    // permission, which only its own special rules can give.
+    forward_ = new forward::ForwardService(
+        [this](const uconnect::DevId& dev, std::span<const uint8_t> bytes) {
+            return topic_ && topic_->send(dev, bytes);
+        },
+        [this](const uconnect::DevId& dev) {
+            const auto it = peers_.find(dev);
+            return it != peers_.end() && it->second.identity &&
+                   permissionsFor(dev).contains(perm::ForwardConnect);
+        },
+        [this](const uconnect::DevId& dev) {
+            const auto it = peers_.find(dev);
+            return topic_ && it != peers_.end() && it->second.identity &&
+                   topic_->state(dev) == uconnect::PeerState::Connected;
+        },
+        this);
+    connect(forward_, &forward::ForwardService::logMessage, this, &Session::logMessage);
+    connect(forward_, &forward::ForwardService::listenerClosed, this, &Session::forwardListenerClosed);
+    connect(forward_, &forward::ForwardService::streamsChanged, this,
+            [this] { emit forwardStreamsChanged(forward_->streams()); });
+    connect(forward_, &forward::ForwardService::activity, this,
+            [this](const uconnect::DevId& dev, const QString& action, quint16 port, const QString& detail) {
+                const auto it   = peers_.find(dev);
+                const bool have = it != peers_.end();
+                const QString name = have && it->second.hello ? it->second.hello->name : shortId(hex(dev));
+                const QString key  = have && it->second.identity ? keyToHex(*it->second.identity) : QString();
+                emit forwardActivity(hex(dev), name, key, action, port, detail);
+            });
     pollTimer_->setInterval(kPollInterval);
     snapshotTimer_->setInterval(kSnapshotInterval);
     connect(pollTimer_, &QTimer::timeout, this, &Session::poll);
@@ -237,6 +266,7 @@ void Session::stop() {
     media_.attach(nullptr); mediaUsers_.clear();
     storage_->reset();
     sync_->reset();
+    forward_->reset();
 
     if (node_) {
         try {
@@ -292,6 +322,7 @@ void Session::setAccessPolicy(const AccessPolicy& policy) {
 #ifdef UCD_HAS_SCREEN
     screen_->policyChanged(); camera_->policyChanged(); display_->policyChanged(); displays_->policyChanged();
 #endif
+    forward_->policyChanged();
     if (topic_)
         for (const uconnect::DevId& dev : topic_->connected()) {
             sendGrants(dev);
@@ -302,6 +333,7 @@ void Session::setAccessPolicy(const AccessPolicy& policy) {
 
 void Session::setLocalHello(const Hello& hello) {
     storage_->setOffered(hello.services & ServiceStorage);
+    forward_->setOffered(hello.services & ServiceForward);
 #ifdef UCD_HAS_SCREEN
     screen_->setOffered(hello.services & (ServiceScreen | ServiceControl));
     screen_->setControlOffered(hello.services & ServiceControl);
@@ -601,6 +633,7 @@ void Session::onPeerState(const uconnect::DevId& dev, uconnect::PeerState state)
     } else if (state == uconnect::PeerState::Closed || state == uconnect::PeerState::Failed) {
         storage_->peerGone(dev);
         sync_->peerGone(dev);
+        forward_->peerGone(dev);
 #ifdef UCD_HAS_SCREEN
         displays_->peerGone(dev);
         screen_->peerGone(dev); camera_->peerGone(dev); display_->peerGone(dev);
@@ -658,12 +691,14 @@ void Session::onData(const uconnect::DevId& dev, const std::vector<uint8_t>& dat
             emit networkRulesReceived(hex(dev), {}, msg->value("code").toString());
             return;
         }
+        if (forward_->handle(dev, *msg)) return;
 #ifdef UCD_HAS_SCREEN
         // The display handshake before the media sessions' messages.
         if (displays_->handle(dev, *msg) || screen_->handle(dev, *msg) || camera_->handle(dev, *msg) ||
             display_->handle(dev, *msg)) return;
 #endif
     }
+    if (forward_->handleFrame(dev, data)) return;
     if (sync_->handleMessage(dev, data)) return;
     if (storage_->handleMessage(dev, data)) return;
     log(tr("Peer %1 sent %2 bytes of an unknown message kind")
@@ -723,8 +758,10 @@ Session::Resolved Session::resolvePermissions(const uconnect::DevId& dev) const 
     // Most specific first, so each permission is credited to the layer that
     // grants it there; lower layers only add what is not granted yet.
     const auto add = [&out](const PermissionSet& perms, const QString& layer) {
+        const bool device = layer == QLatin1String("device");
         for (const QString& p : knownPermissions(perms)) {
             if (out.permissions.contains(p)) continue;
+            if (!device && isSpecialOnlyPermission(p)) continue;  // not for a rule or the defaults to give
             out.permissions.insert(p);
             out.from.insert(p, layer);
         }

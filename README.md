@@ -90,6 +90,14 @@
   rate, or match the other screen. Windows uses the uConnect display driver
   ([uconnect-vdd](https://github.com/AbdoWise-z/uconnect-vdd)), installed by
   the app; macOS needs nothing extra.
+- **Port forwarding and a command line.** A computer can let chosen devices
+  connect to ports it exposes (Settings › Services › Port Forwarding), so
+  ordinary programs work between your devices over uConnect's encrypted
+  connection: `ssh`, `scp`, `git`, a database client. Only a device whose
+  special rules include *Connect to ports* can connect, and only to the ports
+  you list; network rules and default permissions never allow it. The
+  `uconnect` tool drives it from a terminal or a script; see
+  [Command line](#command-line).
 - **Lives in the tray.** Closing the window keeps uConnect running in the
   system tray (the menu bar on macOS); it can start when you sign in.
 - **Searchable settings.** Search finds single settings: matches are listed
@@ -170,6 +178,73 @@ The beta builds are not signed yet: on Windows, SmartScreen may ask for
 confirmation; on macOS, choose **Open Anyway** under System Settings → Privacy
 & Security the first time.
 
+## Command line
+
+`uconnect` is a small program beside the app. It has no connection of its
+own: it asks the running app, so the app must be open (it can sit in the
+tray) with **Allow the uconnect command-line tool** switched on under
+Settings › Services › Port Forwarding. It never asks a question, so scripts
+and AI agents can use it.
+
+```
+uconnect status                      is the app running and online
+uconnect devices                     the devices it knows, and which let you reach their ports
+uconnect wait <device>               until the device is connected (--timeout seconds)
+uconnect connect <device> <port>     join stdin and stdout to a port on the device
+uconnect forward <device> <local>:<remote>
+                                     listen on 127.0.0.1:<local> until stopped (0: any free port)
+uconnect ssh-config                  lines for ~/.ssh/config
+```
+
+`<device>` is the start of a device's fingerprint (8 or more hex digits, as
+`uconnect devices` shows it) or its id. A device you gave special rules to
+can also be named: by its name, or its name as a host name (`my-laptop`, or
+`my-laptop.uc`). A name alone never picks a device without special rules,
+because any member of the topic can give its device any name; and a device
+whose name is itself 8 or more hex digits has to be picked by fingerprint. `--json` gives
+machine-readable output and `--profile <name>` picks the app's profile.
+
+**SSH between two computers.** On the computer to reach: turn on its SSH
+server, offer Port Forwarding, expose port 22, and give the other computer's
+special rules *Connect to ports*. On the computer you sit at, give the other
+computer special rules too (they can be empty: it is what lets you use its
+name), then:
+
+```
+uconnect ssh-config >> ~/.ssh/config
+ssh you@my-laptop.uc
+```
+
+`scp`, `rsync` and `git` over SSH then work the same way. SSH still signs in
+with its own keys or password: uConnect only carries the connection.
+
+| exit code | meaning |
+|---|---|
+| 0 | done |
+| 1 | failed, or the connection was cut |
+| 2 | wrong usage |
+| 3 | the app is not running, or the command line is switched off |
+| 4 | no such device, more than one matches, or a name without special rules (`wait` says so only when its time is up) |
+| 5 | the device is not connected, or `wait` timed out |
+| 6 | the device does not allow this one to connect to its ports |
+| 7 | the port is not exposed, or nothing listens on it |
+
+A failure is one line on stderr, `uconnect: <code>: <text>`. `connect` writes
+nothing but the connection's bytes to stdout. It exits 0 when the other
+side finished sending and all of its own input was handed to uConnect; a
+stream that was cut before that (the other device left, withdrew the
+permission, or uConnect disconnected) is exit 1 with `uconnect: cut`. As
+with a TCP connection, exit 0 does not prove the other end received the last
+bytes: uConnect goes on delivering them after `connect` has left, and a cut
+after that is not reported. A protocol that needs that proof (ssh, scp,
+HTTP) confirms it itself. When the other side finishes sending, `connect` goes on
+sending its input until that ends or stays silent for half a second.
+
+In a build folder the tool is `cli/uconnect`. `scripts/e2e-forward.sh` checks
+all of this on macOS with two copies of the app, including real `ssh` and
+`scp`. On Windows the tool needs Qt's DLLs on `PATH` when run from a build
+folder. The packages do not include the tool yet (see Known issues).
+
 ## Platforms
 
 |                          | Windows 10/11 x64 | macOS (Apple silicon) | Linux x86_64 |
@@ -243,6 +318,14 @@ the rest.
 
 Where the project stands (updated 2026-10-28):
 
+- **Port forwarding is new.** Tested on macOS and Windows, and between the
+  two (ssh and scp from a Mac into a Windows PC, and the Windows tool to a
+  Mac); not built or run on Linux. The release packages do not carry the
+  `uconnect` tool yet: in the Windows package and the macOS bundle its name
+  clashes with the app's own executable (`uConnect`) in the same folder, so
+  it needs a folder or a name of its own there. Forwarded connections share
+  the device's one connection with file transfers and sync, so a large
+  transfer can slow an SSH session. Only TCP is forwarded.
 - **Streaming over mobile data** now holds a lag budget of a second on both
   ends and recovers lost packets without keyframes; a phone on cellular data
   streams at 30 fps/480p on a ~1 Mbit/s uplink and watches a desktop at 60+

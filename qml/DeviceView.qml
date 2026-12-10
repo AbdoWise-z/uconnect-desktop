@@ -370,6 +370,7 @@ Flickable {
             from: view.gone || !view.peer.permissionFrom ? ({}) : view.peer.permissionFrom
             ruleName: view.matchedRule ? (view.matchedRule.label || view.matchedRule.pattern) : ""
             editable: view.special
+            allowSpecialOnly: true
             opacity: view.special ? 1 : 0.55
             onToggled: (permission, granted) => App.setDevicePermission(view.peer.identityKey, permission, granted)
         }

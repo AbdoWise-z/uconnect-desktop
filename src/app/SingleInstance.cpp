@@ -1,5 +1,7 @@
 #include "SingleInstance.hpp"
 
+#include "core/LocalControl.hpp"
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -13,14 +15,8 @@
 namespace ucd {
 namespace {
 
-// Per user and profile. Windows pipe names are machine-wide, hence the home
-// folder; Unix socket paths have a length limit, hence the hash.
 QString serverName() {
-    const QByteArray id = (QCoreApplication::organizationName() + QLatin1Char('/')
-                           + QCoreApplication::applicationName() + QLatin1Char('/') + QDir::homePath())
-                              .toUtf8();
-    return QStringLiteral("uconnect-desktop-")
-         + QString::fromLatin1(QCryptographicHash::hash(id, QCryptographicHash::Sha256).toHex().left(24));
+    return localControlName(QCoreApplication::organizationName(), QCoreApplication::applicationName());
 }
 
 }  // namespace
@@ -28,8 +24,8 @@ QString serverName() {
 SingleInstance::SingleInstance(QObject* parent) : QObject(parent) {
     const QString name = serverName();
     QLocalSocket running;
-    running.connectToServer(name);
-    if (running.waitForConnected(1000)) {
+    if (localControlIsOurs(name)) running.connectToServer(name);
+    if (running.state() != QLocalSocket::UnconnectedState && running.waitForConnected(1000)) {
 #ifdef Q_OS_WIN
         // Windows only lets the foreground process raise a window; this
         // launch is it, so hand that on to the running instance.
@@ -51,7 +47,20 @@ SingleInstance::SingleInstance(QObject* parent) : QObject(parent) {
     connect(server_, &QLocalServer::newConnection, this, [this] {
         while (QLocalSocket* socket = server_->nextPendingConnection()) {
             connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-            emit activated();
+            // A second launch says "show"; the command-line tool sends a
+            // request instead. A connection that says nothing is a launch.
+            const auto first = [this, socket] {
+                if (socket->property("ucdSeen").toBool()) return;
+                if (!socket->canReadLine() && socket->state() == QLocalSocket::ConnectedState) return;
+                socket->setProperty("ucdSeen", true);
+                const QByteArray line = socket->readLine().trimmed();
+                socket->disconnect(this);
+                if (line.isEmpty() || line == "show") emit activated();
+                else emit command(socket, line);
+            };
+            connect(socket, &QLocalSocket::readyRead, this, first);
+            connect(socket, &QLocalSocket::disconnected, this, first);
+            first();
         }
     });
 }

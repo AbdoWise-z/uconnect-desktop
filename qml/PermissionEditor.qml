@@ -13,6 +13,9 @@ ColumnLayout {
     // Sensitive permissions (camera, screen...) can be set: not for the
     // defaults, which any device with the invite link gets.
     property bool allowSensitive: true
+    // Permissions only a device's own special rules can give (connecting to
+    // ports) can be set: not for the defaults or a network rule.
+    property bool allowSpecialOnly: false
     // Where each granted permission comes from (permission -> "device",
     // "rule" or "default"), to mark it; empty for none. One carried over from
     // a network rule or the defaults is not the editor's to take away.
@@ -34,7 +37,7 @@ ColumnLayout {
     spacing: 4
 
     Repeater {
-        model: Theme.services
+        model: Theme.allServices
         delegate: ColumnLayout {
             id: group
             required property string modelData
@@ -64,6 +67,7 @@ ColumnLayout {
                         Layout.preferredWidth: 130
                         text: entry.modelData.label
                         enabled: editor.editable && !entry.carried && (editor.allowSensitive || !entry.modelData.sensitive)
+                                 && (editor.allowSpecialOnly || !entry.modelData.specialOnly)
                         checked: editor.granted.indexOf(entry.modelData.id) >= 0
                         onToggled: editor.toggled(entry.modelData.id, checked)
                     }
@@ -92,7 +96,9 @@ ColumnLayout {
                         wrapMode: Text.WordWrap
                         color: Theme.textSecondary
                         font.pixelSize: Theme.smallFontSize
-                        text: entry.modelData.available
+                        text: entry.modelData.specialOnly && !editor.allowSpecialOnly
+                              ? entry.modelData.description + "  " + qsTr("(only through a device's special rules)")
+                              : entry.modelData.available
                               ? entry.modelData.description
                               : entry.modelData.description + "  " + qsTr("(not available yet)")
                     }

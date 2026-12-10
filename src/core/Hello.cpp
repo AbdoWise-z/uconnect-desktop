@@ -12,12 +12,13 @@
 namespace ucd {
 namespace {
 
-constexpr std::array<std::pair<Service, const char*>, 5> kServiceNames{{
+constexpr std::array<std::pair<Service, const char*>, 6> kServiceNames{{
     {ServiceStorage, "storage"},
     {ServiceCamera, "camera"},
     {ServiceScreen, "screen"},
     {ServiceControl, "control"},
     {ServiceDisplay, "display"},
+    {ServiceForward, "forward"},
 }};
 
 constexpr qsizetype kMaxNameLength = 64;

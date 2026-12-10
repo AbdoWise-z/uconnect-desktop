@@ -128,6 +128,10 @@ add_library(uconnect_desktop_core STATIC
     src/core/screen/MediaReceiver.hpp
     src/core/StorageService.cpp
     src/core/StorageService.hpp
+    src/core/forward/ForwardService.cpp
+    src/core/forward/ForwardService.hpp
+    src/core/forward/RawSocket.cpp
+    src/core/forward/RawSocket.hpp
     src/core/sync/SyncFolder.cpp
     src/core/sync/SyncFolder.hpp
     src/core/sync/SyncIgnore.cpp
@@ -152,6 +156,9 @@ inline constexpr char kOpenH264License[] = R\"UCDLICENSE(@_ucd_openh264_license@
     @ONLY)
 target_include_directories(uconnect_desktop_core PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(uconnect_desktop_core PUBLIC Qt6::Core Qt6::Network uconnect PRIVATE monocypher)
+if (WIN32)
+    target_link_libraries(uconnect_desktop_core PRIVATE ws2_32)  # forward/RawSocket
+endif ()
 if (UCD_SCREEN_AVAILABLE)
     target_sources(uconnect_desktop_core PRIVATE
         src/core/screen/Codec.cpp src/core/screen/Codec.hpp
@@ -283,6 +290,8 @@ qt_add_executable(uconnect_desktop
     src/app/TransferListModel.hpp
     src/app/LoginItem.cpp
     src/app/LoginItem.hpp
+    src/app/ControlServer.cpp
+    src/app/ControlServer.hpp
     src/app/SingleInstance.cpp
     src/app/SingleInstance.hpp
     src/app/TrayIcon.cpp
@@ -455,6 +464,30 @@ if (WIN32)
     endif ()
 endif ()
 
+# --- uconnect: the command-line tool ---------------------------------------------
+# Asks the running app for things over its local socket (src/app/ControlServer.hpp).
+# In its own folder: the app's executable is "uConnect", which is the same
+# name on file systems that ignore case.
+qt_add_executable(uconnect_cli
+    cli/main.cpp
+    src/core/LocalControl.hpp
+    src/core/forward/RawSocket.cpp
+    src/core/forward/RawSocket.hpp)
+target_include_directories(uconnect_cli PRIVATE src)
+target_link_libraries(uconnect_cli PRIVATE Qt6::Core Qt6::Network)
+if (WIN32)
+    target_link_libraries(uconnect_cli PRIVATE ws2_32)
+endif ()
+if (NOT MSVC)
+    target_compile_options(uconnect_cli PRIVATE -Wall -Wextra)
+endif ()
+target_compile_definitions(uconnect_cli PRIVATE UCD_VERSION="${PROJECT_VERSION}")
+set_target_properties(uconnect_cli PROPERTIES
+    OUTPUT_NAME "uconnect"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/cli"
+    WIN32_EXECUTABLE FALSE
+    MACOSX_BUNDLE FALSE)
+
 # --- tests ---------------------------------------------------------------------
 if (UCD_BUILD_TESTS)
     enable_testing()
@@ -527,6 +560,9 @@ if (UCD_BUILD_TESTS)
     target_compile_definitions(Bunzip2Test PRIVATE UCD_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
     ucd_add_test(SyncLogicTest)
     ucd_add_test(SyncServiceTest)
+    ucd_add_test(ForwardServiceTest)
+    target_link_libraries(ForwardServiceTest PRIVATE uconnect_rendezvous)
+    set_tests_properties(ForwardServiceTest PROPERTIES TIMEOUT 400)
 
     ucd_add_test(StorageViewTest)
     target_sources(StorageViewTest PRIVATE
@@ -551,6 +587,7 @@ if (UCD_BUILD_TESTS)
     ucd_add_test(SettingsTest)
     target_sources(SettingsTest PRIVATE
         src/app/AppController.cpp src/app/AppController.hpp
+        src/app/ControlServer.cpp src/app/ControlServer.hpp
         src/app/PeerListModel.cpp src/app/PeerListModel.hpp
         src/app/TransferListModel.cpp src/app/TransferListModel.hpp
         src/app/TrayIcon.cpp src/app/TrayIcon.hpp

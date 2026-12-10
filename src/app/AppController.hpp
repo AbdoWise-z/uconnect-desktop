@@ -7,6 +7,8 @@
 #include <memory>
 #include <optional>
 
+#include <functional>
+
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -78,6 +80,13 @@ class AppController : public QObject {
     Q_PROPERTY(QString downloadFolder READ downloadFolder NOTIFY settingsChanged)
     // Largest upload this device accepts, in MB; 0 for no limit.
     Q_PROPERTY(int maxUploadMB READ maxUploadMB NOTIFY settingsChanged)
+    // --- port forwarding ---
+    // Ports on this computer that allowed devices may connect to.
+    Q_PROPERTY(QVariantList exposedPorts READ exposedPorts NOTIFY settingsChanged)
+    // Whether the uconnect command-line tool may use this app.
+    Q_PROPERTY(bool cliEnabled READ cliEnabled NOTIFY settingsChanged)
+    // Live forwarded connections: ForwardService::streams() plus "device".
+    Q_PROPERTY(QVariantList forwardStreams READ forwardStreams NOTIFY forwardStreamsChanged)
     // --- topic ---
     Q_PROPERTY(QString topicLink READ topicLink WRITE setTopicLink NOTIFY topicLinkChanged)
     Q_PROPERTY(bool topicLinkValid READ topicLinkValid NOTIFY topicLinkChanged)
@@ -154,6 +163,18 @@ public:
     QStringList readOnlyFolders() const { return readOnlyFolders_; }
     QString     downloadFolder() const { return downloadFolder_; }
     int         maxUploadMB() const { return maxUploadMB_; }
+    QVariantList exposedPorts() const;
+    bool         cliEnabled() const { return cliEnabled_; }
+    QVariantList forwardStreams() const { return forwardStreams_; }
+    // Closes the connections other devices have open to this one's ports.
+    Q_INVOKABLE void cutForwardStreams();
+    // For the command line (ControlServer): listen on 127.0.0.1 and forward
+    // to a port on a device; see ForwardService::listen. `done` is called on
+    // this thread with the handle (0 on failure), the port and an error.
+    using ListenDone = std::function<void(int handle, quint16 port, const QString& error)>;
+    void forwardListen(const QString& devId, quint16 remotePort, quint16 localPort, const QByteArray& token,
+                       bool oneShot, ListenDone done);
+    void forwardUnlisten(int handle);
 
     QString topicLink() const { return topicLink_; }
     void    setTopicLink(const QString& value);
@@ -355,6 +376,9 @@ signals:
     void networkRulesOffered(const QString& devId, const QString& deviceName, const QVariantList& rules,
                              const QString& error);
     void storageActivityChanged();
+    void forwardStreamsChanged();
+    // A listener from forwardListen() is gone: the session stopped.
+    void forwardListenerClosed(int handle);
     void syncChanged();
 
 private:
@@ -376,6 +400,7 @@ private:
     void    onBatchUpload(quint32 uploadId, const QString& error, bool canceled);
     void    finishUploadBatchIfDone(quint32 batchId);
     void pushSharedFolders();
+    void pushExposedPorts();
     // (Re)registers the sign-in start with the current arguments.
     bool registerLogin(bool enabled);
     void pushUploadLimit();
@@ -430,6 +455,9 @@ private:
     QStringList readOnlyFolders_;
     QString     downloadFolder_;
     int         maxUploadMB_ = 0;
+    QList<int>   exposedPorts_;
+    bool         cliEnabled_ = false;
+    QVariantList forwardStreams_;
 
     Session::Status status_ = Session::Status::Offline;
     QString         statusDetail_;
