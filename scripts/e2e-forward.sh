@@ -135,6 +135,10 @@ check "unknown device" 4 "$cli" --profile "$A" connect no-such-device "$echo_por
 check "usage" 2 "$cli" --profile "$A" connect fwd-b
 check "a name without special rules picks nobody" 4 "$cli" --profile "$A" connect fwd-b "$echo_port"
 grep -q '^uconnect: not_trusted: ' "$work/err" && ok "says not_trusted" || bad "stderr: $(cat "$work/err")"
+# wait gives the trusted bearer of the name its time before saying so
+t0=$SECONDS
+check "wait for a name without special rules" 4 "$cli" --profile "$A" wait fwd-b --timeout 3
+[[ $((SECONDS - t0)) -ge 2 ]] && grep -q '^uconnect: not_trusted: ' "$work/err" && ok "waited, then said not_trusted" || bad "wait: $((SECONDS - t0)) s, $(cat "$work/err")"
 
 echo "--- without the grant"
 check "not allowed yet, by fingerprint" 6 "$cli" --profile "$A" connect "$print_b" "$echo_port"

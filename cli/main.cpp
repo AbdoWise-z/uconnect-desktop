@@ -15,11 +15,12 @@
 // Exit codes: 0 done; 1 failed; 2 usage; 3 the app is not running or does not
 // allow the command line; 4 no such device; 5 not connected, or timed out;
 // 6 the device does not allow it; 7 the port is not exposed or nothing
-// listens there. `connect` exits 0 only when the stream finished in both
-// directions; a stream that was cut is exit 1. Every failure is one line on
-// stderr:
+// listens there. `connect` exits 0 when the far side finished sending and
+// all input was handed to the app (as with TCP, not proof of delivery); a
+// stream cut before that is exit 1. Every failure is one line on stderr:
 //   uconnect: <code>: <text>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -34,6 +35,7 @@
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
+#include <QElapsedTimer>
 
 #include "core/LocalControl.hpp"
 #include "core/forward/RawSocket.hpp"
@@ -114,8 +116,11 @@ const char kHelp[] =
     "  uconnect ssh-config                    lines for ~/.ssh/config: then\n"
     "                                         'ssh user@<device>.uc' works\n"
     "\n"
-    "  <device> is a device's name, its name as a host name (my-laptop or\n"
-    "  my-laptop.uc), the start of its fingerprint, or its id.\n"
+    "  <device> is the start of a device's fingerprint (8 or more hex digits,\n"
+    "  as 'uconnect devices' shows it) or its id. A device this one has special\n"
+    "  rules for can also be named: by its name, or its name as a host name\n"
+    "  (my-laptop or my-laptop.uc). A name alone never picks a device without\n"
+    "  special rules: any member of the topic can give its device any name.\n"
     "\n"
     "  --profile <name>   the app's settings profile, as given to the app\n"
     "  --json             machine-readable output\n"
@@ -125,9 +130,10 @@ const char kHelp[] =
     "Services > Port Forwarding. The other device decides which of its ports\n"
     "this one may reach.\n"
     "\n"
-    "Exit: 0 done, 1 failed, 2 usage, 3 app not running or command line off,\n"
-    "4 no such device, 5 not connected or timed out, 6 not allowed,\n"
-    "7 port not exposed or nothing listening.\n";
+    "Exit: 0 done, 1 failed or cut, 2 usage, 3 app not running or command line\n"
+    "off, 4 no such device (or several match, or a name without special\n"
+    "rules), 5 not connected or timed out, 6 not allowed, 7 port not exposed\n"
+    "or nothing listening.\n";
 
 // The connection to the running app: a line out, a line back.
 struct App {
@@ -195,17 +201,55 @@ int runConnect(App& app, const QString& device, int port) {
     bool inputDone = false;  // stdin is at its end, or no longer waited for
     QByteArray status;
     const auto cut = [] { die(QStringLiteral("cut"), QStringLiteral("the connection was cut before it finished")); };
+    // What the app says on its own on this connection: it stopped listening
+    // (its session stopped), which cuts the stream.
+    const auto appSaid = [&app] {
+        if (!app.socket.canReadLine()) return;
+        const QJsonObject note = QJsonDocument::fromJson(app.socket.readLine()).object();
+        if (note.value("code").toString() == QLatin1String("stopped"))
+            die(QStringLiteral("cut"), QStringLiteral("uConnect disconnected before the connection finished"));
+    };
     // Both directions are finished once what was taken from stdin has left.
+    // Not yet a success: the end that was read is an ordinary one also when
+    // the app died, and a reset that came after it was reported by nothing.
     const auto leaveWhenSent = [&, socket] {
-        if (farDone && inputDone && socket->pending() == 0) leave(Ok);
+        if (!(farDone && inputDone && socket->pending() == 0)) return;
+        if (socket->wasReset()) cut();
+        appSaid();
+        QObject::disconnect(&app.socket, nullptr, qApp, nullptr);
+        app.socket.write("{\"cmd\":\"status\"}\n");
+        QDeadlineTimer deadline(15000);
+        while (!app.socket.canReadLine()) {
+            if (deadline.hasExpired() || app.socket.state() != QLocalSocket::ConnectedState ||
+                !app.socket.waitForReadyRead(int(deadline.remainingTime())))
+                if (!app.socket.canReadLine())
+                    die(QStringLiteral("app_not_running"),
+                        QStringLiteral("the uConnect app went away before the connection finished"));
+        }
+        appSaid();  // any other answer: the app is there, and goes on delivering
+        if (socket->wasReset()) cut();
+        leave(Ok);
     };
     // After the far side finishes, input that is still coming is sent on;
     // input that stays silent this long is taken to be over (an open
-    // terminal, a pipe nobody closes), as socat does.
+    // terminal, a pipe nobody closes), as socat does. Silent means the tool
+    // has been waiting for stdin that long, not that the far side was slow
+    // to take what it already has.
+    static QElapsedTimer clock;
+    clock.start();
+    static std::atomic<qint64> waitingSince{-1};  // for stdin; -1: not waiting
+    constexpr int kIdleMs = 500;
     auto* idle = new QTimer(qApp);
     idle->setSingleShot(true);
-    idle->setInterval(500);
-    QObject::connect(idle, &QTimer::timeout, qApp, [&, socket] {
+    idle->setInterval(kIdleMs);
+    QObject::connect(idle, &QTimer::timeout, qApp, [&, socket, idle] {
+        const qint64 since  = waitingSince.load();
+        const qint64 silent = since < 0 ? 0 : clock.elapsed() - since;
+        // Bytes still on their way out, or a chunk still coming: not silent.
+        if (since < 0 || silent < kIdleMs || socket->pending() > 0) {
+            idle->start(since < 0 || silent >= kIdleMs ? kIdleMs : int(kIdleMs - silent));
+            return;
+        }
         inputDone = true;
         socket->shutdownWrite();
         leaveWhenSent();
@@ -214,8 +258,11 @@ int runConnect(App& app, const QString& device, int port) {
     QObject::connect(socket, &RawSocket::failed, qApp,
                      [] { die(QStringLiteral("failed"), QStringLiteral("the app's listener went away")); });
     QObject::connect(socket, &RawSocket::broken, qApp, cut);
-    QObject::connect(&app.socket, &QLocalSocket::disconnected, qApp,
-                     [] { die(QStringLiteral("app_not_running"), QStringLiteral("the uConnect app went away")); });
+    QObject::connect(&app.socket, &QLocalSocket::readyRead, qApp, appSaid);
+    QObject::connect(&app.socket, &QLocalSocket::disconnected, qApp, [appSaid] {
+        appSaid();
+        die(QStringLiteral("app_not_running"), QStringLiteral("the uConnect app went away"));
+    });
     QObject::connect(socket, &RawSocket::written, qApp, [&](qint64 bytes) {
         if (open) budget.release(int(bytes));
         leaveWhenSent();
@@ -265,11 +312,13 @@ int runConnect(App& app, const QString& device, int port) {
             std::thread([&, socket, idle] {
                 for (;;) {
                     char buffer[32768];
+                    waitingSince.store(clock.elapsed());
 #ifdef _WIN32
                     const int n = _read(0, buffer, sizeof buffer);
 #else
                     const auto n = ::read(0, buffer, sizeof buffer);
 #endif
+                    waitingSince.store(-1);
                     if (n <= 0) {
                         QMetaObject::invokeMethod(qApp, [&, socket, idle] {
                             idle->stop();
@@ -318,13 +367,18 @@ int runForward(App& app, const QString& device, const QString& spec, bool json) 
 int runWait(App& app, const QString& device, int seconds, bool json) {
     QDeadlineTimer deadline(qint64(seconds) * 1000);
     for (;;) {
-        const QJsonObject answer = app.ask({{"cmd", "resolve"}, {"device", device}}, {QStringLiteral("no_such_device")});
+        // A name nobody trusted bears yet is waited for too: another device
+        // with that name may simply have arrived first.
+        const QJsonObject answer = app.ask({{"cmd", "resolve"}, {"device", device}},
+                                           {QStringLiteral("no_such_device"), QStringLiteral("not_trusted")});
         const QJsonObject d = answer.value("device").toObject();
         if (answer.value("ok").toBool() && d.value("connected").toBool() &&
             d.value("identity").toString() == QLatin1String("verified")) {
             if (json) outJson(d);
             return Ok;
         }
+        if (deadline.hasExpired() && answer.value("code").toString() == QLatin1String("not_trusted"))
+            die(QStringLiteral("not_trusted"), answer.value("error").toString());
         if (deadline.hasExpired())
             die(QStringLiteral("timeout"), QStringLiteral("%1 did not connect within %2 s").arg(device).arg(seconds));
         QThread::msleep(300);
@@ -377,7 +431,8 @@ int runSshConfig(const QString& profile) {
     QString command = QLatin1Char('"') + QCoreApplication::applicationFilePath() + QLatin1Char('"');
     if (!profile.isEmpty()) command += QStringLiteral(" --profile \"%1\"").arg(profile);
     out(QStringLiteral("# uConnect devices as SSH hosts: ssh user@<device>.uc"));
-    out(QStringLiteral("# (uconnect devices lists the names; the device must expose its SSH port)"));
+    out(QStringLiteral("# (<device> is the name of a device this one has special rules for, as"));
+    out(QStringLiteral("# uconnect devices lists it; the device must expose its SSH port)"));
     out(QStringLiteral("Host *.uc"));
     out(QStringLiteral("    ProxyCommand %1 connect %h %p").arg(command));
     return Ok;

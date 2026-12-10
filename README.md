@@ -221,19 +221,23 @@ with its own keys or password: uConnect only carries the connection.
 | exit code | meaning |
 |---|---|
 | 0 | done |
-| 1 | failed |
+| 1 | failed, or the connection was cut |
 | 2 | wrong usage |
 | 3 | the app is not running, or the command line is switched off |
-| 4 | no such device, or more than one matches |
+| 4 | no such device, more than one matches, or a name without special rules (`wait` says so only when its time is up) |
 | 5 | the device is not connected, or `wait` timed out |
 | 6 | the device does not allow this one to connect to its ports |
 | 7 | the port is not exposed, or nothing listens on it |
 
 A failure is one line on stderr, `uconnect: <code>: <text>`. `connect` writes
-nothing but the connection's bytes to stdout. It exits 0 only when the
-stream finished in both directions; a stream that was cut (the other device
-left, withdrew the permission, or uConnect disconnected) is exit 1 with
-`uconnect: cut`. When the other side finishes sending, `connect` goes on
+nothing but the connection's bytes to stdout. It exits 0 when the other
+side finished sending and all of its own input was handed to uConnect; a
+stream that was cut before that (the other device left, withdrew the
+permission, or uConnect disconnected) is exit 1 with `uconnect: cut`. As
+with a TCP connection, exit 0 does not prove the other end received the last
+bytes: uConnect goes on delivering them after `connect` has left, and a cut
+after that is not reported. A protocol that needs that proof (ssh, scp,
+HTTP) confirms it itself. When the other side finishes sending, `connect` goes on
 sending its input until that ends or stays silent for half a second.
 
 In a build folder the tool is `cli/uconnect`. `scripts/e2e-forward.sh` checks

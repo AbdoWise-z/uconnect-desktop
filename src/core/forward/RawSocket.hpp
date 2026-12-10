@@ -40,6 +40,10 @@ public:
     // Queues bytes; written() reports them as they leave.
     void   write(const QByteArray& bytes);
     qint64 pending() const { return pending_; }
+    // Whether the connection was reset, also after its end was read: nothing
+    // else reports a reset that arrives once reading is over and nothing is
+    // queued.
+    bool wasReset() const;
     // Stop sending once everything queued has left; reading goes on.
     void shutdownWrite();
     // Send what is queued, then end the connection and delete this object.

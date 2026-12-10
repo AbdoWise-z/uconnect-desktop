@@ -266,6 +266,17 @@ void RawSocket::flush() {
     }
 }
 
+bool RawSocket::wasReset() const {
+    if (dead_ || fd_ == -1) return true;
+    int       error = 0;
+    socklen_t len   = sizeof error;
+    if (getsockopt(NativeSocket(fd_), SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &len) == 0 && error != 0)
+        return true;
+    char byte;
+    const auto n = ::recv(NativeSocket(fd_), &byte, 1, MSG_PEEK);
+    return n < 0 && !wouldBlock();
+}
+
 void RawSocket::shutdownWrite() {
     if (dead_ || shutdownWanted_) return;
     shutdownWanted_ = true;
